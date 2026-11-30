@@ -16,7 +16,7 @@
 //   boot 92   a twin moved to a guard cell and brought back does NOT draw
 //             again - four reconstruction paths were tried and none restored
 //             her. So she is never sent to another cell: she waits in the
-//             player's own cell, culled.
+//             player's own cell, beside the player (WaitSpot.h), culled.
 //   boot 92   no field read so far separates "drawn" from "present and not
 //             culled" - Is3DLoaded, node present and GetAppCulled gave the
 //             same three values with her visible and with her invisible. So
@@ -42,9 +42,10 @@
 // only while the button is on, which is what makes the button a design
 // decision and not a preference.
 //
-// SHE IS NOT DROPPED AND NOT DELETED, ever. SetDelete poisons the next
-// duplicate - measured in V099, and it is what crashed boots 76 and 77. One
-// twin per game session, made once, reused by every opening in that session.
+// ONE FIGURE PER OPENING, never used again. She is disabled when the editor
+// closes and deleted later, with the editor closed and the engine done with
+// her. Opened again before that, the editor lets her go as she is and makes
+// another: brought back she stands there and is not drawn.
 //
 // WHAT THIS MODULE DOES NOT DO, declared rather than left to be discovered:
 //
@@ -60,9 +61,10 @@
 //                  would make one is the guard cell, and boot 92 left it
 //                  OPEN - neither freed nor condemned.
 //   her collision  she stands in the world while she waits, culled. Culling
-//                  removes the drawing, not the body. Whether the player can
-//                  walk into her is NOT measured, and nothing here tries to
-//                  turn it off. TESObjectREFR::SetCollision(bool) exists, but
+//                  removes the drawing, not the body: standing on the player
+//                  she pushed the player's body, so she waits away from the
+//                  player (Wait, WatchWait). Nothing here tries to turn the
+//                  collision off. TESObjectREFR::SetCollision(bool) exists, but
 //                  it is not a call into the engine: it flips the
 //                  kCollisionsDisabled bit of formFlags and nothing else, the
 //                  header marks that bit "?", and the bit shares its value
@@ -89,6 +91,15 @@
 //                                 right, depth away from the camera. The total is
 //                                 kept by Stage (PairShift), cut to its limits,
 //                                 and kept like the turn.
+//   page -> dll  "compare-preview" { "name": text }  loads the .jslot of that name, from the
+//                                 presets folder, onto the TWIN and never onto the player
+//                                 (1.7 E10: "see it before"). Needs the comparison on. It
+//                                 waits for her to be ready, and her 3D is made again after
+//                                 the load so that the whole head is the preset's (D362).
+//                                 One at a time; "compare-update" and "compare-set" are
+//                                 refused while one runs.
+//   dll -> page  "compare-previewed" { "name": text, "ok": bool, "why": text when it refused, "note": text when she shows less than the preset }
+//                                 only once she stands again, her head parts swapped
 //   dll -> page  "compare"      { "on": bool, "why": text when it refused }
 //
 // "frame" is the stage element's own left and right edge as a fraction of

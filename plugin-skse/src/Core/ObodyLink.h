@@ -54,4 +54,36 @@ namespace Lifecast::Core::ObodyLink
 	// Runs on the game thread each time the answer of Ready() changes.
 	using Callback = void (*)();
 	void OnReadinessChanged(Callback a_fn);
+
+	// ---- a body preset on any actor (1.7) ------------------------------
+	//
+	// Through OBody's own plugin interface. Nothing is queued: while OBody is
+	// not ready the call answers kNotReady and assigns nothing. The Lifecast
+	// keeps no state of its own - OBody holds the assignment and saves it.
+	enum class BodyResult
+	{
+		kOk,
+		kNotReady,       // OBody does not answer yet, or never did (also: not installed)
+		kNoActor,
+		kUnknownPreset,  // OBody does not know the name
+	};
+	const char* ToString(BodyResult a_r);
+
+	// Assigns a_preset to a_actor and applies it at once.
+	BodyResult AssignToActor(RE::Actor* a_actor, std::string_view a_preset);
+
+	// Undoes the assignment (an empty preset name, OBody's own way).
+	BodyResult UndoOnActor(RE::Actor* a_actor);
+
+	// The names of OBody's presets for one sex, copied; empty when OBody is
+	// not ready.
+	std::vector<std::string> PresetNames(bool a_female);
+
+	struct ActorBody
+	{
+		bool        ready{ false };  // false: OBody did not answer, the rest is empty
+		std::string preset;          // what OBody holds for the actor, "" when none
+		bool        female{ false }; // OBody's own IsFemale
+	};
+	ActorBody CurrentOnActor(RE::Actor* a_actor);
 }

@@ -6,13 +6,13 @@
 // every caller talks to it through the functions below - no framework type
 // crosses this header.
 //
-// WHICH BACKEND. A table, in order: Prisma UI, Magelight UI, Meridian UI.
-// Each backend has its own page folder, and a release package carries only
-// the folder of the backend it was made for - so the page installed says
-// which backend the player chose:
+// WHICH BACKEND. A table, in order: Magelight UI, Prisma UI, Meridian UI,
+// SKSE Menu Framework. Each web backend has its own page folder, and a
+// release package carries only the folder of the backend it was made for -
+// so the page installed says which backend the player chose:
 //
-//   Prisma UI     Data\PrismaUI\views\Lifecast\index.html
 //   Magelight UI  Data\Magelight\Lifecast\views\index.html
+//   Prisma UI     Data\PrismaUI\views\Lifecast\index.html
 //   Meridian UI   Data\MeridianUI\Lifecast\index.html
 //
 // The setting "backend" in Data\SKSE\Plugins\Lifecast\settings.json
@@ -86,6 +86,15 @@ namespace Lifecast::Panel
 	// without a page.
 	void SetVisible(bool a_visible);
 	bool IsVisible();
+
+	// The actor panel's way to put the page on screen: the backend shows or
+	// hides it, but the editor's "visibility" message is not sent, so the
+	// editor part of the page stays as it is. Hiding also releases focus.
+	void SetVisibleQuiet(bool a_visible);
+
+	// Before RequestFocus(): the focus about to be taken pauses the world, or
+	// not (Backend::SetWorldPause). Reset to false by the caller on closing.
+	void SetWorldPause(bool a_pause);
 
 	// One line with the backend's focus state, logged only while the page
 	// exists and is hidden. For the moments after the editor, when the panel

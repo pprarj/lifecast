@@ -152,4 +152,88 @@ namespace Lifecast::Core::ObodyLink
 	{
 		g_onChanged.push_back(a_fn);
 	}
+
+	const char* ToString(BodyResult a_r)
+	{
+		switch (a_r) {
+		case BodyResult::kOk: return "ok";
+		case BodyResult::kNotReady: return "OBody not ready";
+		case BodyResult::kNoActor: return "no actor";
+		case BodyResult::kUnknownPreset: return "unknown preset";
+		}
+		return "?";
+	}
+
+	BodyResult AssignToActor(RE::Actor* a_actor, std::string_view a_preset)
+	{
+		auto* obody = Ready();
+		if (!obody) {
+			spdlog::info("[obody] assign \"{}\" to {:08X}: OBody not ready - nothing assigned, nothing queued", a_preset,
+				a_actor ? a_actor->GetFormID() : 0);
+			return BodyResult::kNotReady;
+		}
+		if (!a_actor) {
+			return BodyResult::kNoActor;
+		}
+		API::AssignPresetPayload payload{};
+		payload.flags = API::AssignPresetPayload::Flags::ForceImmediateApplicationOfMorphs;
+		payload.presetName = a_preset;
+		const bool found = obody->AssignPresetToActor(a_actor, payload);
+		spdlog::info("[obody] assign \"{}\" to {:08X}: OBody {}", a_preset, a_actor->GetFormID(),
+			found ? "applied it" : "does not know that preset");
+		return found ? BodyResult::kOk : BodyResult::kUnknownPreset;
+	}
+
+	BodyResult UndoOnActor(RE::Actor* a_actor)
+	{
+		auto* obody = Ready();
+		if (!obody) {
+			spdlog::info("[obody] undo on {:08X}: OBody not ready - nothing done", a_actor ? a_actor->GetFormID() : 0);
+			return BodyResult::kNotReady;
+		}
+		if (!a_actor) {
+			return BodyResult::kNoActor;
+		}
+		API::AssignPresetPayload payload{};
+		payload.flags = API::AssignPresetPayload::Flags::ForceImmediateApplicationOfMorphs;
+		payload.presetName = std::string_view{};
+		const bool answer = obody->AssignPresetToActor(a_actor, payload);
+		spdlog::info("[obody] undo on {:08X}: empty name sent, OBody answered {}", a_actor->GetFormID(), answer);
+		return BodyResult::kOk;
+	}
+
+	std::vector<std::string> PresetNames(bool a_female)
+	{
+		std::vector<std::string> names;
+		auto* obody = Ready();
+		if (!obody) {
+			return names;
+		}
+		API::PresetCounts counts{};
+		obody->GetPresetCounts(counts);
+		const std::size_t count = a_female ? counts.female : counts.male;
+		std::vector<std::string_view> views(count);
+		const std::size_t got = count ? obody->GetPresetNames(
+			a_female ? API::PresetCategoryFemale : API::PresetCategoryMale, views.data(), views.size()) : 0;
+		for (std::size_t i = 0; i < got && i < views.size(); ++i) {
+			names.emplace_back(views[i]);
+		}
+		return names;
+	}
+
+	ActorBody CurrentOnActor(RE::Actor* a_actor)
+	{
+		ActorBody out;
+		auto*     obody = Ready();
+		if (!obody || !a_actor) {
+			return out;
+		}
+		API::PresetAssignmentInformation info{};
+		info.flags = API::PresetAssignmentInformation::Flags::None;
+		obody->GetPresetAssignedToActor(a_actor, info);
+		out.ready = true;
+		out.preset = std::string(info.presetName);
+		out.female = (info.flags & API::PresetAssignmentInformation::Flags::IsFemale) != 0;
+		return out;
+	}
 }

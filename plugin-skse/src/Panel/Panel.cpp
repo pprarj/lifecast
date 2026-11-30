@@ -5,6 +5,7 @@
 
 #include "Core/Settings.h"
 #include "Panel/Backend.h"
+#include "Panel/ActorKey.h"
 #include "Panel/Bridge.h"
 #include "Panel/MagelightBackend.h"
 #include "Panel/MeridianBackend.h"
@@ -30,8 +31,8 @@ namespace Lifecast::Panel
 		};
 
 		constexpr std::array<Row, 4> kTable{ {
-			{ "prisma", &PrismaBackend },
 			{ "magelight", &MagelightBackend },
+			{ "prisma", &PrismaBackend },
 			{ "meridian", &MeridianBackend },
 			{ "smf", &SmfBackend },
 		} };
@@ -40,6 +41,18 @@ namespace Lifecast::Panel
 		bool     g_chosen = false;
 		bool     g_visible = false;
 		bool     g_card = false;
+
+		// Every way out of the card. The page is told even when it was the
+		// backend that drew it: it then has nothing to take off.
+		void EndCard(Backend& a_backend)
+		{
+			if (!g_card) {
+				return;
+			}
+			g_card = false;
+			a_backend.HideCard();
+			Bridge::Send("card", { { "on", false } });
+		}
 
 		// What the player is told on screen when there is no backend, and
 		// whether it was said this game session.
@@ -428,10 +441,7 @@ namespace Lifecast::Panel
 			return;
 		}
 
-		if (g_card) {
-			g_card = false;
-			Bridge::Send("card", { { "on", false } });
-		}
+		EndCard(*b);
 
 		b->SetVisible(a_visible);
 		g_visible = a_visible;
@@ -441,6 +451,31 @@ namespace Lifecast::Panel
 		}
 
 		Bridge::Send("visibility", { { "visible", a_visible } });
+		if (!a_visible) {
+			ActorKey::Cancel("the panel was hidden");
+		}
+	}
+
+	void SetVisibleQuiet(bool a_visible)
+	{
+		auto* b = Live();
+		if (!b) {
+			return;
+		}
+		EndCard(*b);
+		b->SetVisible(a_visible);
+		g_visible = a_visible;
+		LogState(a_visible ? "shown (actor panel)" : "hidden (actor panel)");
+		if (!a_visible) {
+			LogStateLater("hidden (actor panel), read 500 ms later");
+		}
+	}
+
+	void SetWorldPause(bool a_pause)
+	{
+		if (auto* b = Live()) {
+			b->SetWorldPause(a_pause);
+		}
 	}
 
 	bool IsVisible()
@@ -463,13 +498,16 @@ namespace Lifecast::Panel
 		}
 
 		b->SetFocused(false);
-		b->SetVisible(true);
+		const bool pageDraws = b->ShowCard(a_key);
 		g_visible = false;
 		g_card = true;
 		LogState("card shown");
 
 		Bridge::Send("visibility", { { "visible", false } });
-		Bridge::Send("card", { { "on", true }, { "key", a_key } });
+		ActorKey::Cancel("the panel was hidden");
+		if (pageDraws) {
+			Bridge::Send("card", { { "on", true }, { "key", a_key } });
+		}
 	}
 
 	void ArmFocusChord(std::uint32_t a_key1, std::uint32_t a_key2)

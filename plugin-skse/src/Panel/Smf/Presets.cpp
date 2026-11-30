@@ -294,8 +294,11 @@ namespace Lifecast::Panel::Smf::Presets
 		}
 
 		// The first "<name> 2", "<name> 3"... no preset uses, within the length the DLL accepts.
-		std::string FreeName(const std::string& a_name)
+		// A new preset goes to the top folder: of "Warriors/Nord" only "Nord" is kept (D349).
+		std::string FreeName(const std::string& a_full)
 		{
+			const auto slash = a_full.rfind('/');
+			const auto a_name = slash == std::string::npos ? a_full : a_full.substr(slash + 1);
 			for (int i = 2; i < 1000; ++i) {
 				const auto suffix = fmt::format(" {}", i);
 				auto       base = a_name.substr(0, kNameMax > suffix.size() ? kNameMax - suffix.size() : 0);

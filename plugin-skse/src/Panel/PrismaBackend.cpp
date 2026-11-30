@@ -4,6 +4,7 @@
 #include "Panel/PrismaBackend.h"
 
 #include "Panel/Bridge.h"
+#include "Panel/Switcher.h"
 
 // The header calls GetModuleHandle with a wide string, which only compiles
 // with UNICODE defined; this project builds without it. The header is a
@@ -41,11 +42,28 @@ namespace Lifecast::Panel
 		// it before DOM ready; this is what DOM ready and the chord act on.
 		bool g_wantFocus = false;
 
+		// Focus() with its pause argument: asked for by the actor panel only.
+		bool g_pauseWorld = false;
+
 		// The exit chord. Read by the input sink on the input thread.
 		std::atomic<std::uint32_t> g_chordKey1 = 0;
 		std::atomic<std::uint32_t> g_chordKey2 = 0;
 		std::atomic_bool           g_chordKey2Held = false;
 		std::uint32_t              g_chordHits = 0;
+
+		// When SetFocused(true) last marked g_wantFocus (ms on the steady
+		// clock). The press that brought the panel back can reach the chord
+		// sink after the Switcher already showed the panel - when the chord
+		// sink stands behind the Switcher's sink in the input list - and must
+		// not send it straight back to RaceMenu. A chord this soon after the
+		// request is that press (the same guard as on Magelight and SMF, D360).
+		std::atomic<long long> g_focusAtMs = 0;
+		constexpr long long    kChordSettleMs = 250;
+
+		long long NowMs()
+		{
+			return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+		}
 
 		long long MsSinceCreate()
 		{
@@ -72,14 +90,14 @@ namespace Lifecast::Panel
 				if (auto* tasks = SKSE::GetTaskInterface()) {
 					tasks->AddTask([]() {
 						if (g_wantFocus && g_api && g_view) {
-							const bool r = g_api->Focus(g_view, false, false);
+							const bool r = g_api->Focus(g_view, g_pauseWorld, false);
 							spdlog::info("[prisma] focus (after a task turn): returned {}", r);
 						}
 					});
 				}
 				return;
 			}
-			const bool r = g_api->Focus(g_view, false, false);
+			const bool r = g_api->Focus(g_view, g_pauseWorld, false);
 			spdlog::info("[prisma] focus ({}): returned {}, HasFocus in the same call {}", a_when, r,
 				g_api->HasFocus(g_view));
 		}
@@ -169,6 +187,13 @@ namespace Lifecast::Panel
 						// Armed but not focused: the key is the game's.
 						return RE::BSEventNotifyControl::kContinue;
 					}
+					const auto since = NowMs() - g_focusAtMs.load();
+					if (since >= 0 && since < kChordSettleMs) {
+						spdlog::info("[prisma] exit chord (0x{:X}) {} ms after the panel asked for focus, HasFocus {} - the "
+									 "press that brought it back; ignored, the key goes on",
+							code, since, hf);
+						return RE::BSEventNotifyControl::kContinue;
+					}
 					++g_chordHits;
 					g_wantFocus = false;
 					g_api->Unfocus(g_view);
@@ -182,6 +207,34 @@ namespace Lifecast::Panel
 		private:
 			ChordSink() = default;
 		};
+
+		// Where the chord sink and the Switcher's input sink stand in the
+		// game's input list, read when the chord is armed. A diagnostic only:
+		// the order is not changed here (index 0 is the actor panel's, D345).
+		int SinkIndex(RE::BSInputDeviceManager* a_input, const void* a_sink)
+		{
+			for (std::uint32_t i = 0; i < a_input->sinks.size(); ++i) {
+				if (static_cast<const void*>(a_input->sinks[i]) == a_sink) {
+					return static_cast<int>(i);
+				}
+			}
+			return -1;
+		}
+
+		void LogSinkOrder(std::uint32_t a_key1, std::uint32_t a_key2)
+		{
+			auto* input = RE::BSInputDeviceManager::GetSingleton();
+			if (!input) {
+				spdlog::info("[prisma] exit chord armed: 0x{:X} + 0x{:X}; no input manager to read", a_key1, a_key2);
+				return;
+			}
+			const auto* chord = static_cast<const void*>(
+				static_cast<RE::BSTEventSink<RE::InputEvent*>*>(ChordSink::Get()));
+			spdlog::info("[prisma] exit chord armed: 0x{:X} + 0x{:X}; chord sink at index {}, Switcher input sink at "
+						 "index {}, of {} input sinks",
+				a_key1, a_key2, SinkIndex(input, chord), SinkIndex(input, Switcher::InputSinkAddress()),
+				input->sinks.size());
+		}
 
 		class PrismaPanel final : public Backend
 		{
@@ -247,6 +300,7 @@ namespace Lifecast::Panel
 					return;
 				}
 				if (a_focused) {
+					g_focusAtMs = NowMs();
 					g_wantFocus = true;
 					if (!g_domReady) {
 						spdlog::info("[prisma] focus asked before DOM ready - held until it is");
@@ -262,6 +316,8 @@ namespace Lifecast::Panel
 				}
 			}
 
+			void SetWorldPause(bool a_pause) override { g_pauseWorld = a_pause; }
+
 			bool IsFocused() override { return HasFocusNow(); }
 
 			void ArmChord(std::uint32_t a_key1, std::uint32_t a_key2) override
@@ -269,7 +325,7 @@ namespace Lifecast::Panel
 				g_chordKey2Held = false;
 				g_chordKey2 = a_key2;
 				g_chordKey1 = a_key1;
-				spdlog::info("[prisma] exit chord armed: 0x{:X} + 0x{:X}", a_key1, a_key2);
+				LogSinkOrder(a_key1, a_key2);
 			}
 
 			void DisarmChord() override

@@ -13,7 +13,10 @@
 //  - Prisma has no exit chord. An input sink PREPENDED on BSInputDeviceManager
 //    at kInputLoaded sees the key before anyone else; with the panel focused
 //    it gives focus up and stops the event (kStop), so neither the page nor
-//    the Switcher's own F4 handler fires for the same press.
+//    the Switcher's own F4 handler fires for the same press. A chord within
+//    250 ms of the panel asking for focus is the press that brought the
+//    panel back, not an exit: it is ignored and the key goes on, as on
+//    Magelight and SMF - the sink is not guaranteed to stay first.
 //  - Page listeners are called on Prisma's thread. Each message is copied and
 //    handed to the bridge from a game-thread task.
 //  - A view without focus is click-through as a whole: nothing in it receives

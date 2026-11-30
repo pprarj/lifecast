@@ -6,6 +6,10 @@
   click, and the keyboard and the mouse stay with RaceMenu. The DLL sends
   "card" { on, key } when it goes in front and when it ends, and the page
   answers "card-state" with what it drew, read from its own DOM.
+
+  On Magelight UI this same script runs in a page of its own, card.html, whose
+  view takes no input: there the panel's page is hidden, and the message carries
+  the panel's scale, which the panel's page is not there to set.
 */
 
 (() => {
@@ -33,6 +37,9 @@
   LifecastBridge.on("card", (data) => {
     const on = !!(data && data.on);
     if (on) {
+      if (typeof data.scale === "number") {
+        document.documentElement.style.setProperty("--panel-scale", String(data.scale));
+      }
       const key = data && typeof data.key === "string" ? data.key : "F4";
       const strong = document.createElement("b");
       strong.textContent = key;

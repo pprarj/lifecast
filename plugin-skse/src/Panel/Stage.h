@@ -366,6 +366,11 @@ namespace Lifecast::Panel::Stage
 	// thread is a read of two numbers that do not change during an opening.
 	bool PairSpot(RE::NiPoint3& a_out);
 
+	// The screen right of PairSpot alone, length 1 in the ground plane, without
+	// the distance and the shift: the side the second subject waits on while she
+	// is not shown. False when there is no kept frame, as in PairSpot.
+	bool PairRight(double& a_x, double& a_y);
+
 	// Where the player has MOVED the second subject from that spot (E14), in
 	// world units: `across` along the same screen right PairSpot uses, `depth`
 	// along the line of sight, positive away from the camera. PairSpot and the

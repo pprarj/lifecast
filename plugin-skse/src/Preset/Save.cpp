@@ -4,6 +4,7 @@
 #include "Preset/Save.h"
 
 #include "Edit/Body.h"
+#include "Edit/Likeness.h"
 #include "Edit/Session.h"
 #include "Panel/Bridge.h"
 #include "Preset/Content.h"
@@ -213,6 +214,7 @@ namespace Lifecast::Preset::Save
 		}
 
 		void Dispatch(Pending a_pending);
+		void Confirm(const std::string& a_name);
 
 		// The file the player named. a_existing is the file it replaces as
 		// read before (empty for a new one).
@@ -254,6 +256,15 @@ namespace Lifecast::Preset::Save
 						 "compared in {} ms: {}",
 				a_p.name, preview.size(), a_ms, a_p.existing.size(), cmpMs, diff.ToJson().dump());
 
+			if (diff.NothingGainedOrLost() && FileName::HasFolder(a_p.name)) {
+				// A preset in a folder is replaced by the preview itself, as a
+				// confirmed one is: RaceMenu writes only to the top folder here.
+				spdlog::info("[preset-save] {} is in a folder and gains or loses nothing - the preview replaces it",
+					a_p.name);
+				g_preview = Preview{ a_p.name, std::move(a_p.existing), std::move(preview) };
+				Confirm(a_p.name);
+				return;
+			}
 			if (diff.NothingGainedOrLost()) {
 				RemovePreviewFile();
 				SaveNamed(a_p.name, std::move(a_p.existing));
@@ -289,6 +300,7 @@ namespace Lifecast::Preset::Save
 				}
 				++g_saves;
 				Landed(p.path, p.name);
+				Edit::Likeness::PresetSaved(p.name);
 				Reply(p.name, true, {}, false, after.size, ms);
 				Library::SendList();
 				std::thread(Inspect, p.path, p.name, std::move(p.existing), std::string()).detach();
@@ -524,6 +536,7 @@ namespace Lifecast::Preset::Save
 			spdlog::info("[preset-save] {} replaced by the preview the page showed, in {} ms: {} bytes", a_name, ms,
 				after.size);
 			Landed(path, a_name);
+			Edit::Likeness::PresetSaved(a_name);
 			Reply(a_name, true, {}, false, after.size, ms);
 			Library::SendList();
 			std::thread(Inspect, path, a_name, std::move(shown.existing), std::move(shown.preview)).detach();
@@ -537,7 +550,11 @@ namespace Lifecast::Preset::Save
 			const bool overwrite = a_data.value("overwrite", false);
 			const bool confirm = a_data.value("confirm", false);
 
-			if (const auto problem = FileName::Problem(name); !problem.empty()) {
+			// A name with a folder is a preset that is already in that folder
+			// (Library.h, D349): it can be overwritten, never created there.
+			const bool nested = FileName::HasFolder(name);
+			if (const auto problem = nested ? FileName::PathProblem(name) : FileName::Problem(name);
+				!problem.empty()) {
 				spdlog::info("[preset-save] refused \"{}\": {}", name, problem);
 				Reply(name, false, problem, false);
 				return;
@@ -563,9 +580,18 @@ namespace Lifecast::Preset::Save
 				Reply(name, false, "a preset with this name already exists", false);
 				return;
 			}
+			if (!before.exists && nested) {
+				spdlog::info("[preset-save] refused \"{}\": no such preset, and new presets go to the top folder",
+					name);
+				Reply(name, false, "new presets are saved in the top folder - leave the folder out of the name", false);
+				return;
+			}
 			if (!before.exists) {
 				SaveNamed(name, {});
 				return;
+			}
+			if (Edit::Likeness::IsTemporary(name)) {
+				spdlog::info("[preset-save] \"{}\" is a temporary preset of the Likeness; the page confirmed the overwrite", name);
 			}
 
 			auto verdict = Guard::CheckOverwrite(name, path);

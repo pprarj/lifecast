@@ -16,8 +16,12 @@
 //  - Escape: by default Magelight leaves UI mode on Escape. The panel sets
 //    SetEscapeCapture at DOM ready, so Escape reaches the page as a key - as
 //    it does on Meridian - and closes what the page has open.
-//  - Without UI mode the view takes no click: the clicks reach RaceMenu,
-//    which is what the card needs.
+//  - A visible view that is not click-through keeps Magelight's own menu
+//    ("MagelightOverlay") open when Magelight draws in the game's UI pass,
+//    focus or no focus. So the card is a second view, click-through, with a
+//    page of its own (card.html), and the panel's view is hidden while it is
+//    up. If that view is refused or its page does not load there is no card;
+//    the panel's view is hidden all the same.
 //  - Page listeners run on Magelight's render thread, inside the frame. Each
 //    message is copied and handed to the bridge through PostGameTask - never
 //    SKSE's own task queue from there (Magelight's threading contract).

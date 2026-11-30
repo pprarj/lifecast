@@ -3,6 +3,7 @@
 
 #include "Preset/Library.h"
 
+#include "Edit/Likeness.h"
 #include "Edit/Session.h"
 #include "Panel/Bridge.h"
 #include "Preset/FileName.h"
@@ -46,6 +47,16 @@ namespace Lifecast::Preset::Library
 			return std::string(u8.begin(), u8.end());
 		}
 
+		// The relative path without the extension, '/' between folders. A
+		// preset in the top folder is just its file name, as before D349.
+		std::string NameOf(const fs::path& a_relative)
+		{
+			auto rel = a_relative;
+			rel.replace_extension();
+			const auto u8 = rel.generic_u8string();
+			return std::string(u8.begin(), u8.end());
+		}
+
 		std::vector<Entry> Walk(std::string& a_error)
 		{
 			std::vector<Entry> out;
@@ -55,15 +66,21 @@ namespace Lifecast::Preset::Library
 				a_error = "folder does not exist";
 				return out;
 			}
-			for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+			// Every depth: players and modlists sort presets into folders, and
+			// RaceMenu's own page walks into them (D349).
+			constexpr auto options = fs::directory_options::skip_permission_denied;
+			for (fs::recursive_directory_iterator it(folder, options, ec), end; !ec && it != end; it.increment(ec)) {
 				std::error_code fec;
 				if (!it->is_regular_file(fec) || !IsPreset(it->path())) {
 					continue;
 				}
+				if (FileName::Same(Utf8(it->path().stem()), kPreviewName)) {
+					continue;
+				}
 				Entry e;
 				e.path = it->path();
-				e.name = Utf8(it->path().stem());
-				if (FileName::Same(e.name, kPreviewName)) {
+				e.name = NameOf(it->path().lexically_relative(folder));
+				if (e.name.empty()) {
 					continue;
 				}
 				e.size = it->file_size(fec);
@@ -147,9 +164,19 @@ namespace Lifecast::Preset::Library
 		spdlog::info("[presets] listed {} presets in {} ms from {}{}", entries.size(), ms, Utf8(absolute),
 			error.empty() ? "" : " (" + error + ")");
 
-		json items = json::array();
+		json        items = json::array();
+		std::string hidden;
+		std::size_t hiddenCount = 0;
 		for (const auto& e : entries) {
 			items.push_back({ { "name", e.name }, { "time", e.time }, { "size", e.size } });
+			if (Edit::Likeness::IsTemporary(e.name)) {
+				items.back()["temp"] = true;
+				hidden += fmt::format("{}\"{}\"", hidden.empty() ? "" : ", ", e.name);
+				++hiddenCount;
+			}
+		}
+		if (hiddenCount > 0) {
+			spdlog::info("[presets] {} temporary preset(s) of the Likeness kept out of the list: {}", hiddenCount, hidden);
 		}
 		Panel::Bridge::Send("presets", { { "folder", kFolder }, { "ms", ms }, { "items", std::move(items) } });
 

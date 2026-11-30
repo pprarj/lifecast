@@ -64,6 +64,16 @@ namespace Lifecast::Core::MeridianLink
 				static_cast<const void*>(a_api));
 		};
 
+		// CommonLib writes "Failed to register messaging listener" as an ERROR
+		// when the plugin is not loaded. With another framework drawing the
+		// panel that is the normal case, not an error, so the registration is
+		// not even tried when MeridianUI is absent; Panel::Choose() says it as
+		// an error when the "backend" setting asks for Meridian.
+		if (!REX::W32::GetModuleHandleW(L"MeridianUIPlugin.dll")) {
+			spdlog::info("[meridian] MeridianUIPlugin.dll is not loaded - not listening to it (only an error when the \"backend\" setting asks for Meridian)");
+			return;
+		}
+
 		const bool registered = SKSE::GetMessagingInterface()->RegisterListener(
 			MUI::LibVersion::PROJECT_NAME,
 			[](SKSE::MessagingInterface::Message* a_msg) {

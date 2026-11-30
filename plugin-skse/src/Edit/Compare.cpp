@@ -13,7 +13,10 @@
 
 #include "Core/RaceMenuSync.h"
 #include "Core/SkeeLink.h"
+#include "Edit/Appearance.h"
+#include "Edit/LetGo.h"
 #include "Edit/Session.h"
+#include "Edit/WaitSpot.h"
 #include "Panel/Bridge.h"
 #include "Panel/Stage.h"
 #include "Preset/Library.h"
@@ -37,12 +40,12 @@ namespace Lifecast::Edit::Compare
 		// save, and the game that wrote it no longer loaded (E36: a new game
 		// with Compare used, saved, closed and loaded crashed every time, with
 		// this plugin installed or not). So when the editor closes she is
-		// disabled, and once her body is gone she is deleted (Retire), and the
-		// next opening makes a new one - which is also the only figure that
+		// disabled, and once her body is gone she is deleted (Retire, Reap), and
+		// the next opening makes a new one - which is also the only figure that
 		// draws (g_available). Deleted with her body still loaded and in the
 		// same tick as the Disable is what poisoned the next duplicate in V099;
-		// Retire never does that on the close path. The duplicated base has no
-		// unmake and stays behind, unreferenced.
+		// Reap is the only place that deletes, and it never does that. The
+		// duplicated base has no unmake and stays behind, unreferenced.
 		//
 		// Deleted is not enough. A deleted reference can still be written to the
 		// save - it was, in the autosave the Finish button makes, in the one save
@@ -54,6 +57,21 @@ namespace Lifecast::Edit::Compare
 		RE::TESNPC*         g_base = nullptr;  // the duplicate she is made of
 		RE::ObjectRefHandle g_twin{};          // her reference
 		std::vector<RE::ObjectRefHandle> g_made;  // every reference this module placed, this game, until retired
+
+		// A figure this module has let go of and has not deleted yet (D356). She
+		// is deleted by Reap, and only when the engine is done with her. One let
+		// go still enabled (tend) is kept culled by TendLeaving until Reap
+		// disables her.
+		struct Leaving
+		{
+			RE::ObjectRefHandle                   handle;
+			std::chrono::steady_clock::time_point disableAt{};  // no delete sooner than kLeave after this
+			bool                                  asked = false;   // Reap itself called Disable on her
+			bool                                  waited = false;  // the line that says why she is still here was written
+			bool                                  tend = false;    // let go enabled, at an opening of the editor
+			LetGo::Body                           body{};          // of one that is tended
+		};
+		std::vector<Leaving> g_leaving;
 		// The save filter. A figure is known by her form ID AND by her base,
 		// both kept for the whole process: a load in the same process leaves
 		// the retired figure in memory, deleted, and the save after it would
@@ -75,18 +93,28 @@ namespace Lifecast::Edit::Compare
 		float       g_turn = 0.0f;
 		std::string g_why;         // why the last request refused, for the page
 		bool        g_cull = false;  // cull her as soon as she has a body to cull
-		bool        g_bornBodyless = false;  // g_cull was set when she had no 3D at all
 
 		// E19: she is GONE while the editor is closed, and these are the state of
 		// that. Culled is not gone - a culled actor is still in the world with
 		// her collision, her name and her dialogue (boot 107).
-		constexpr auto    kSettle = std::chrono::milliseconds(1500);  // how long her body stands before it may be disabled
-		bool              g_hidden = false;     // Disable() was called on her and she has not been enabled since
+		constexpr auto    kSettle = LetGo::kSettle;  // how long her body stands before it may be disabled
+		constexpr auto    kLeave = LetGo::kLeave;  // how long a Disable stands before a delete
+		bool              g_hidden = false;     // Disable() was called on her
+		Clock::time_point g_hiddenAt{};           // when
 		bool              g_hidePending = false;  // the editor closed; she goes as soon as her body has settled
 		Clock::time_point g_settleUntil{};        // no Disable() before this, so none lands on a 3D still in flight
-		bool              g_watch = false;        // log where she is a few seconds after she came back
+		Clock::time_point g_bodyUntil{};          // her body has stood for kSettle from here on; the closing does not push it
+		bool              g_watch = false;        // log where she is a few seconds after her Disable
 		Clock::time_point g_watchAt{};
 		RE::NiPoint3      g_watchFrom{};
+
+		// With the comparison off she waits to the side of the player and not on
+		// the spot she is placed at: culled is not without a body, and standing on
+		// the player she pushed the player's body while it was edited and when the
+		// editor closed. Measured: on the player she pushes, 60 away she does not.
+		WaitSpot::Watch g_wait;       // the watch of this opening
+		float           g_waitZ = 0;  // the height she was sent to wait at
+		bool            g_waits = false;
 
 		// E21.2 - the player's body morphs as they were when she was born, held
 		// until her body is loaded and SKEE can apply them to it.
@@ -95,8 +123,9 @@ namespace Lifecast::Edit::Compare
 
 		// Whether the page may offer Compare at all, decided once per opening.
 		// She draws only when she was BORN in this opening with the console not
-		// open; a figure reused from an earlier opening, or born with the console
-		// open, is present and positioned but not drawn. A button that promises
+		// open; born with the console open she is present and positioned but not
+		// drawn, and so is a figure brought back from an earlier opening, which is
+		// why none is (LetFiguresGo). A button that promises
 		// that comparison and cannot deliver is worse than none, so when this is
 		// false the page does not show the button.
 		bool        g_available = false;
@@ -119,6 +148,27 @@ namespace Lifecast::Edit::Compare
 			bool              inPlace = false;  // route A: the same reference, its base and its 3D rewritten
 			const void*       oldRoot = nullptr;
 		} g_rebirth;
+
+		// D362: the copy holds a previewed preset (her record, her body), so she is
+		// not the player any more and the next switch-on makes her again.
+		bool g_previewed = false;
+		// The switch-on's own face load (FaceByPreset) is on the Papyrus queue, and
+		// the 3D it asks for is in flight until kSettle after it returned.
+		bool              g_faceBusy = false;
+		Clock::time_point g_faceReadyAt{};
+		// Goes up whenever figures are let go. What was asked of Papyrus for one of
+		// them answers with the number it left with, and does not touch the next.
+		std::uint32_t g_figureRun = 0;
+		// Her drawn head parts are owed a swap, then a last look, once the copy made
+		// again has settled (TryParts).
+		enum class PartsDue
+		{
+			kNo,
+			kSwap,
+			kLook
+		};
+		PartsDue          g_partsDue = PartsDue::kNo;
+		Clock::time_point g_partsAt{};
 
 		// ----- small helpers ------------------------------------------------------
 
@@ -145,6 +195,19 @@ namespace Lifecast::Edit::Compare
 		std::string P(const RE::NiPoint3& a_p)
 		{
 			return fmt::format("({:.1f}, {:.1f}, {:.1f})", a_p.x, a_p.y, a_p.z);
+		}
+
+		// Something just asked for another 3D of hers, or may have.
+		void BodyStirs() { g_bodyUntil = (std::max)(g_bodyUntil, Clock::now() + kSettle); }
+
+		// The same, by a call made for figures already let go.
+		void LeavingStir()
+		{
+			for (auto& l : g_leaving) {
+				if (l.tend) {
+					l.body.Stir(Clock::now());
+				}
+			}
 		}
 
 		RE::FormID CellOf(RE::TESObjectREFR* a_ref)
@@ -474,6 +537,9 @@ namespace Lifecast::Edit::Compare
 		// the first suspect, not the call.
 		void Refresh3D(RE::Actor* a_actor, const char* a_who)
 		{
+			if (a_actor && a_actor == Twin()) {
+				BodyStirs();
+			}
 			auto* process = a_actor ? a_actor->GetActorRuntimeData().currentProcess : nullptr;
 			if (!process) {
 				spdlog::warn("[compare] refresh ({}): NO currentProcess - Update3DModel would do nothing and is not called",
@@ -1037,24 +1103,46 @@ namespace Lifecast::Edit::Compare
 		// null). LoadCharacterPresetEx writes the figure's TESNPC, so it is called
 		// ONLY when that base is provably not the player's. The file is the panel's
 		// own preview slot (Library::kPreviewName), so no preset appears in the list.
-		void FaceLoaded(const char* a_why);
+		void FaceLoaded(const char* a_why, std::uint32_t a_run);
+
+		// True when the figure that call was made for has been let go: whatever it
+		// did, it did to her, and only the wait for her body is moved.
+		bool LetGoSince(std::uint32_t a_run, const char* a_what)
+		{
+			if (a_run == g_figureRun) {
+				return false;
+			}
+			LeavingStir();
+			spdlog::info("[face-preset] {} for a figure already let go - nothing is done with it", a_what);
+			return true;
+		}
 
 		class FaceLoadDone : public RE::BSScript::IStackCallbackFunctor
 		{
 		public:
+			explicit FaceLoadDone(std::uint32_t a_run) :
+				_run(a_run)
+			{}
+
 			void operator()(RE::BSScript::Variable a_result) override
 			{
 				const bool value = a_result.IsBool() && a_result.GetBool();
 				spdlog::info("[face-preset] LoadCharacterPresetEx returned (bool {}, value {})", a_result.IsBool(), value);
 				if (auto* tasks = SKSE::GetTaskInterface()) {
-					tasks->AddTask([]() { FaceLoaded("the preset load returned"); });
+					tasks->AddTask([run = _run]() { FaceLoaded("the preset load returned", run); });
 				}
 			}
 			void SetObject(const RE::BSTSmartPointer<RE::BSScript::Object>&) override {}
+
+		private:
+			std::uint32_t _run;
 		};
 
-		void FaceLoaded(const char* a_why)
+		void FaceLoaded(const char* a_why, std::uint32_t a_run)
 		{
+			if (LetGoSince(a_run, "the load returned")) {
+				return;
+			}
 			{
 				auto* p = Player() ? Player()->GetActorBase() : nullptr;
 				auto* c = Twin() ? Twin()->GetActorBase() : nullptr;
@@ -1062,6 +1150,8 @@ namespace Lifecast::Edit::Compare
 					p && p->faceData ? p->faceData->morphs[0] : 0.0f, c && c->faceData ? c->faceData->morphs[0] : 0.0f);
 			}
 			RefreshLook(Twin(), a_why);
+			g_faceBusy = false;
+			g_faceReadyAt = Clock::now() + kSettle;
 		}
 
 		// F50 - the copy is the player of the instant the comparison was turned on.
@@ -1134,13 +1224,17 @@ namespace Lifecast::Edit::Compare
 		std::atomic<bool> g_guardOff{ false };
 #endif
 
-		void FaceLoadStart()
+		void FaceLoadStart(std::uint32_t a_run)
 		{
+			if (LetGoSince(a_run, "the save returned")) {
+				return;
+			}
 			auto* player = Player();
 			auto* actor = Twin();
 			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
 			if (!player || !actor || !vm || !actor->Get3D(false)) {
 				spdlog::info("[face-preset] no player, figure 3D or VM - the load is not dispatched");
+				g_faceBusy = false;
 				return;
 			}
 			{
@@ -1161,7 +1255,7 @@ namespace Lifecast::Edit::Compare
 				if (!held && !off) {
 					spdlog::warn("[face-preset] the player changed between the switch-on and the Save returning - the Load is NOT "
 								 "dispatched: the copy keeps the face it had at the switch-on");
-					FaceLoaded("the load was not dispatched, the player changed");
+					FaceLoaded("the load was not dispatched, the player changed", a_run);
 					return;
 				}
 			}
@@ -1172,28 +1266,37 @@ namespace Lifecast::Edit::Compare
 				mine ? mine->GetFormID() : 0u, static_cast<const void*>(hers), hers ? hers->GetFormID() : 0u,
 				distinct ? "distinct" : "NOT distinct, the load is NOT dispatched");
 			if (!distinct) {
+				g_faceBusy = false;
 				return;
 			}
 			auto*                                                    hair = Core::RaceMenuSync::HairColorForm();
-			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback(new FaceLoadDone());
+			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback(new FaceLoadDone(a_run));
 			auto* args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(actor), std::string(Preset::Library::kPreviewName),
 				static_cast<RE::BGSColorForm*>(hair), std::int32_t(-1));
 			const bool sent = vm->DispatchStaticCall("CharGen", "LoadCharacterPresetEx", args, callback);
 			spdlog::info("[face-preset] CharGen.LoadCharacterPresetEx(figure {:08X}, \"{}\", hair {}, -1) dispatched: {}",
 				actor->GetFormID(), Preset::Library::kPreviewName, hair ? "RaceMenu's" : "NONE", sent);
+			g_faceBusy = sent;
 		}
 
 		class FaceSaveDone : public RE::BSScript::IStackCallbackFunctor
 		{
 		public:
+			explicit FaceSaveDone(std::uint32_t a_run) :
+				_run(a_run)
+			{}
+
 			void operator()(RE::BSScript::Variable) override
 			{
 				spdlog::info("[face-preset] SaveCharacterPreset returned");
 				if (auto* tasks = SKSE::GetTaskInterface()) {
-					tasks->AddTask([]() { FaceLoadStart(); });
+					tasks->AddTask([run = _run]() { FaceLoadStart(run); });
 				}
 			}
 			void SetObject(const RE::BSTSmartPointer<RE::BSScript::Object>&) override {}
+
+		private:
+			std::uint32_t _run;
 		};
 
 		void FaceByPresetSave(const char* a_why);
@@ -1246,11 +1349,12 @@ namespace Lifecast::Edit::Compare
 			if (!player || !vm) {
 				return;
 			}
-			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback(new FaceSaveDone());
+			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback(new FaceSaveDone(g_figureRun));
 			auto* args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(player), std::string(Preset::Library::kPreviewName));
 			const bool sent = vm->DispatchStaticCall("CharGen", "SaveCharacterPreset", args, callback);
 			spdlog::info("[face-preset] ({}): CharGen.SaveCharacterPreset(player, \"{}\") dispatched: {}", a_why,
 				Preset::Library::kPreviewName, sent);
+			g_faceBusy = sent;
 		}
 
 		// Once her body is loaded: ApplyBodyMorphs then UpdateModelWeight. The
@@ -1303,7 +1407,6 @@ namespace Lifecast::Edit::Compare
 				// between the two is logged, because that gap is exactly how
 				// long a copy of the player is visible standing in the world.
 				g_cull = true;
-				g_bornBodyless = true;
 				spdlog::info("[compare] park ({}): no 3D yet - she is culled on the first tick that has one", a_why);
 				return;
 			}
@@ -1311,6 +1414,79 @@ namespace Lifecast::Edit::Compare
 			g_cull = false;
 			spdlog::info("[compare] park ({}): SetAppCulled(true) on {:08X} - GetAppCulled reads back {}", a_why,
 				actor->GetFormID(), root->GetAppCulled());
+		}
+
+		double AsideOf(RE::TESObjectREFR* a_ref)
+		{
+			const auto hers = a_ref->GetPosition();
+			const auto mine = Player()->GetPosition();
+			return WaitSpot::Apart({ hers.x, hers.y }, { mine.x, mine.y });
+		}
+
+		// Sends her to the waiting spot: beside the player, at the player's height,
+		// in the cell she is in. By the same SetPosition Place() uses; her 3D, when
+		// there is one, follows.
+		void Wait(const char* a_why)
+		{
+			auto* player = Player();
+			auto* ref = TwinRef();
+			if (!player || !ref) {
+				return;
+			}
+			double     x = 0.0;
+			double     y = 0.0;
+			const bool framed = Panel::Stage::PairRight(x, y);
+			const auto screen = WaitSpot::Flat{ x, y };
+			const auto right = WaitSpot::Right(framed ? &screen : nullptr, player->GetAngleZ());
+			const auto at = player->GetPosition();
+			auto*      cell = player->GetParentCell();
+			const auto flat = WaitSpot::Spot({ at.x, at.y }, right, cell && cell->IsExteriorCell());
+			const auto spot = RE::NiPoint3(static_cast<float>(flat.x), static_cast<float>(flat.y), at.z);
+			const auto from = ref->GetPosition();
+			const auto before = CellOf(ref);
+			ref->SetPosition(spot);
+			auto* root = ref->Is3DLoaded() ? ref->Get3D() : nullptr;
+			if (root) {
+				ref->Update3DPosition(true);
+			}
+			g_waitZ = at.z;
+			g_waits = true;
+			spdlog::info("[compare] wait ({}): was at {}, asked {} by {}, reads {} - {:.1f} from the player to the side | 3D {} | cell "
+						 "{:08X} -> {:08X}",
+				a_why, P(from), P(spot), framed ? "the view" : "the heading", P(ref->GetPosition()), AsideOf(ref),
+				root ? (root->GetAppCulled() ? "loaded, culled" : "loaded, not culled") : "not loaded", before, CellOf(ref));
+		}
+
+		// Every tick, with the comparison off and until her Disable: she stays away
+		// from the player. Two positions read, and no log line unless something is
+		// wrong - and then a counted few per opening.
+		void WatchWait()
+		{
+			if (g_on || !g_waits || g_hidden) {
+				return;
+			}
+			auto* ref = TwinRef();
+			if (!ref || ref->IsDisabled() || !TwinHere()) {
+				return;
+			}
+			const auto apart = AsideOf(ref);
+			switch (g_wait.Look(apart, Clock::now())) {
+			case WaitSpot::Act::kReturn:
+				spdlog::warn("[compare] wait: she is {:.1f} from the player with the comparison off - sent back, {} of {} this opening",
+					apart, g_wait.returns, WaitSpot::kReturns);
+				Wait("too close");
+				break;
+			case WaitSpot::Act::kGaveUp:
+				spdlog::warn("[compare] wait: she is {:.1f} from the player again and the {} returns of this opening are spent - "
+							 "left there",
+					apart, WaitSpot::kReturns);
+				break;
+			default:
+				break;
+			}
+			if (const auto z = ref->GetPositionZ(); g_wait.Dropped(z, g_waitZ)) {
+				spdlog::warn("[compare] wait: her height reads {:.1f} and she was sent to {:.1f} - no floor there?", z, g_waitZ);
+			}
 		}
 
 		bool Make(const char* a_when)
@@ -1374,6 +1550,9 @@ namespace Lifecast::Edit::Compare
 				}
 			}
 			g_bases.push_back(dup);
+			g_previewed = false;
+			g_faceBusy = false;
+			g_partsDue = PartsDue::kNo;
 			{
 				std::scoped_lock lock(g_keepOutLock);
 				g_keepOutBases.insert(dup);
@@ -1418,8 +1597,12 @@ namespace Lifecast::Edit::Compare
 			g_hidden = false;
 			g_hidePending = false;
 			g_cellId = CellOf(placed.get());
+			// In this same tick, before she has a body: PlaceObjectAtMe puts her on
+			// the player.
+			Wait("just born");
 			g_bornInMenu = Session::MenuOpen();
 			g_bornAt = Clock::now();
+			g_bodyUntil = g_bornAt + kSettle;
 			g_why.clear();
 
 			// She walked 368,3 units during a 26 s wait in boot 80 and made
@@ -1523,7 +1706,7 @@ namespace Lifecast::Edit::Compare
 			return true;
 		}
 
-		// ----- gone, and back (E19) -----------------------------------------------
+		// ----- gone (E19) ---------------------------------------------------------
 		//
 		// The requirement, verbatim: after she leaves the panel she must
 		// vanish - not stay in the world, not be interactable, not walk away, not
@@ -1557,11 +1740,12 @@ namespace Lifecast::Edit::Compare
 			actor->SetActivationBlocked(true);
 			actor->Disable();
 			g_hidden = true;
+			g_hiddenAt = Clock::now();
 			spdlog::info("[compare] vanish ({}): SetActivationBlocked(true) and Disable() called - right after: {} | cell {:08X}, "
 						 "born in {:08X}",
 				a_why, Read(actor), CellOf(actor), g_cellId);
 			g_watch = true;
-			g_watchAt = Clock::now() + std::chrono::milliseconds(3000);
+			g_watchAt = g_hiddenAt + kLeave;
 			g_watchFrom = from;
 		}
 
@@ -1583,72 +1767,195 @@ namespace Lifecast::Edit::Compare
 			Vanish("the editor is closed");
 		}
 
-		void Appear(const char* a_why)
+		// What the delete waits for, read in one place. The movement controller
+		// is written and NOT waited for: a deleted figure still reads it as
+		// present, and what a figure merely disabled reads is not measured.
+		std::string ReadLeaving(RE::Actor* a_actor)
 		{
-			g_hidePending = false;
-			auto* actor = Twin();
-			if (!actor) {
-				g_hidden = false;
-				return;
-			}
-			if (!g_hidden) {
-				return;
-			}
-			const auto from = actor->GetPosition();
-			spdlog::info("[compare] return ({}): before - {}", a_why, Read(actor));
-			actor->SetActivationBlocked(false);
-			actor->Enable(false);
-			g_hidden = false;
-			// The AI bit is asserted again rather than trusted: Disable and Enable
-			// are the engine's own lifecycle and nothing here has measured that
-			// they leave the bit alone. She must not walk.
-			actor->EnableAI(false);
-			// Her body comes back not culled. The tick culls it as soon as there is
-			// one, exactly as it does for a figure that was just born.
-			g_cull = true;
-			g_bornBodyless = false;
-			g_bornAt = Clock::now();
-			spdlog::info("[compare] return ({}): Enable(false), SetActivationBlocked(false), EnableAI(false) called - right "
-						 "after: {}",
-				a_why, Read(actor));
-			g_watch = true;
-			g_watchAt = Clock::now() + std::chrono::milliseconds(3000);
-			g_watchFrom = from;
+			return fmt::format("{} | process {}, movement controller {}", Read(a_actor),
+				a_actor->GetActorRuntimeData().currentProcess ? "present" : "none",
+				a_actor->GetActorRuntimeData().movementController ? "present" : "none");
 		}
 
-		// E36: every figure this module placed is disabled (if she is not) and
-		// deleted, and the module forgets her. Called 3 s after the vanish on
-		// the close path, and before a save as the net for a save written
-		// inside those 3 s - the only case that can delete a body still loaded.
-		void Retire(const char* a_why)
+		bool Quiet(RE::Actor* a_actor)
 		{
-			std::size_t n = 0;
-			for (auto& handle : g_made) {
-				auto ptr = handle.get();
-				auto* ref = ptr.get();
-				if (!ref || ref->IsDeleted()) {
-					continue;
-				}
-				const bool wasDisabled = ref->IsDisabled();
-				const bool had3D = ref->Is3DLoaded();
-				if (!wasDisabled) {
-					ref->Disable();
-				}
-				ref->SetDelete(true);
-				++n;
-				spdlog::info("[compare] retire ({}): {:08X} (base {:08X}) - {}, 3D {} - SetDelete(true), deleted now reads {}",
-					a_why, ref->GetFormID(), FormIdOf(ref->GetBaseObject()),
-					wasDisabled ? "already disabled" : "disabled NOW, in this tick", had3D ? "LOADED" : "not loaded",
-					ref->IsDeleted());
-			}
-			spdlog::info("[compare] retire ({}): {} figure(s) deleted; the next opening makes a new one", a_why, n);
+			return a_actor->IsDisabled() && !a_actor->Get3D(false) && !a_actor->Is3DLoaded() &&
+			       a_actor->GetProcessLevel() == RE::PROCESS_TYPE::kNone && !a_actor->GetActorRuntimeData().currentProcess;
+		}
+
+		// Nothing here reads or writes a figure: the module's own state goes back
+		// to "there is none". What was in flight for the ones let go must not land
+		// on the next - the watch that retires, the settle times, a copy being made
+		// again, the swap of parts, the face load, the body still to be applied.
+		void ForgetFigures()
+		{
 			g_made.clear();
 			g_twin = {};
 			g_base = nullptr;
 			g_hidden = false;
+			g_hiddenAt = {};
 			g_hidePending = false;
+			g_settleUntil = {};
+			g_bodyUntil = {};
+			g_watch = false;
 			g_cull = false;
 			g_cellId = 0;
+			g_waits = false;
+			g_bodySnapshot.clear();
+			g_bodyPending = false;
+			g_rebirth = {};
+			g_previewed = false;
+			g_faceBusy = false;
+			g_faceReadyAt = {};
+			g_partsDue = PartsDue::kNo;
+			++g_figureRun;
+		}
+
+		// E36: the module forgets every figure it placed, so the next opening
+		// makes a new one, and hands them to Reap. Called 3 s after the vanish
+		// on the close path. Nothing is called on them here.
+		void Retire(const char* a_why)
+		{
+			std::size_t n = 0;
+			for (auto& handle : g_made) {
+				auto  ptr = handle.get();
+				auto* ref = ptr.get();
+				if (!ref || ref->IsDeleted()) {
+					continue;
+				}
+				// The vanish that led here is kLeave old. A figure that is not
+				// disabled is not the one that vanished: Reap disables her and
+				// counts from there.
+				g_leaving.push_back({ handle, ref->IsDisabled() ? Clock::now() - kLeave : Clock::now(), false, false });
+				++n;
+			}
+			spdlog::info("[compare] retire ({}): {} figure(s) let go; the next opening makes a new one", a_why, n);
+			ForgetFigures();
+		}
+
+		// The editor opens again and the figure of the last opening is not gone yet.
+		// She is not brought back: brought back she stands there and is not drawn.
+		// She is let go as she is - disabled now when that is safe - and this opening
+		// makes its own. Nothing is enabled and nothing is deleted here.
+		void LetFiguresGo(bool a_busy)
+		{
+			if (g_made.empty()) {
+				return;
+			}
+			const auto    now = Clock::now();
+			auto*         twin = Twin();
+			LetGo::Figure figure;
+			figure.hidden = g_hidden;
+			figure.body = twin && !g_cull && twin->Get3D(false) && twin->Is3DLoaded();
+			figure.busy = a_busy || g_faceBusy || g_rebirth.pending;
+			figure.settled = (std::max)(g_bodyUntil, g_faceReadyAt);
+			const auto way = LetGo::Decide(figure, now);
+			if (way == LetGo::Way::kNow) {
+				Vanish("the editor opened again");
+			}
+			for (auto& handle : g_made) {
+				auto  ptr = handle.get();
+				auto* ref = ptr.get();
+				auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+				if (!actor || actor->IsDeleted()) {
+					continue;
+				}
+				// The decision is about the figure in use. Another one left over in
+				// g_made is not disabled here.
+				const auto hers = actor == twin ? way : (actor->IsDisabled() ? LetGo::Way::kAlready : LetGo::Way::kLater);
+				Leaving    l;
+				l.handle = handle;
+				l.disableAt = LetGo::DisabledAt(hers, actor == twin ? g_hiddenAt : now, now);
+				l.asked = hers != LetGo::Way::kLater;
+				if (hers == LetGo::Way::kLater) {
+					l.tend = true;
+					l.body.since = now;
+					l.body.Stir(now);
+				}
+				spdlog::info("[compare] let go (the menu opened): {:08X} {} - this opening makes another figure | {}",
+					actor->GetFormID(),
+					hers == LetGo::Way::kAlready ?
+						fmt::format("was disabled {} ms ago",
+							std::chrono::duration_cast<std::chrono::milliseconds>(now - l.disableAt).count()) :
+					hers == LetGo::Way::kNow ? std::string("was enabled with a settled body, disabled NOW") :
+											   std::string("is enabled and her body has not settled, NOT disabled here"),
+					ReadLeaving(actor));
+				g_leaving.push_back(l);
+			}
+			ForgetFigures();
+		}
+
+		// A figure let go enabled may get a body after that: each one she gets is
+		// culled, with the editor open or not.
+		void TendLeaving()
+		{
+			for (auto& l : g_leaving) {
+				if (!l.tend || l.asked) {
+					continue;
+				}
+				auto  ptr = l.handle.get();
+				auto* ref = ptr.get();
+				auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+				auto* root = actor && !actor->IsDeleted() && actor->Is3DLoaded() ? actor->Get3D(false) : nullptr;
+				const bool fresh = l.body.Look(root, Clock::now());
+				if (root && !root->GetAppCulled()) {
+					root->SetAppCulled(true);
+				}
+				if (fresh) {
+					spdlog::info("[compare] let go: {:08X} has a body, culled | {}", actor->GetFormID(), Read(actor));
+				}
+			}
+		}
+
+		// The only place a figure is deleted (D356), one look per tick and only
+		// with the editor closed. Disable() does not act at once - right after
+		// the call the figure still reads enabled, with her body - so the delete
+		// waits until it is READ that she is disabled, with no body and no
+		// process, and never comes in the tick of a Disable. One that never gets
+		// there stays disabled and is not deleted; the save filter keeps her out
+		// of every save either way.
+		void Reap()
+		{
+			if (g_leaving.empty() || Session::MenuOpen()) {
+				return;
+			}
+			const auto now = Clock::now();
+			std::erase_if(g_leaving, [now](Leaving& l) {
+				auto  ptr = l.handle.get();
+				auto* ref = ptr.get();
+				auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+				if (!actor || actor->IsDeleted()) {
+					return true;
+				}
+				if (!actor->IsDisabled() && !l.asked) {
+					if (l.tend && !l.body.MayDisable(now)) {
+						return false;
+					}
+					spdlog::info("[compare] reap: {:08X} was still enabled - Disable() only, the delete waits | {}",
+						actor->GetFormID(), ReadLeaving(actor));
+					actor->SetActivationBlocked(true);
+					actor->Disable();
+					l.asked = true;
+					l.disableAt = now;
+					return false;
+				}
+				if (now - l.disableAt < kLeave) {
+					return false;
+				}
+				if (!Quiet(actor)) {
+					if (!l.waited) {
+						l.waited = true;
+						spdlog::info("[compare] reap: {:08X} is not deleted yet, the engine still has her | {}",
+							actor->GetFormID(), ReadLeaving(actor));
+					}
+					return false;
+				}
+				const auto before = ReadLeaving(actor);
+				actor->SetDelete(true);
+				spdlog::info("[compare] reap: {:08X} (base {:08X}) - SetDelete(true), deleted now reads {} | before: {}",
+					actor->GetFormID(), FormIdOf(actor->GetBaseObject()), actor->IsDeleted(), before);
+				return true;
+			});
 		}
 
 		// ----- the bridge ---------------------------------------------------------
@@ -1707,6 +2014,387 @@ namespace Lifecast::Edit::Compare
 			spdlog::info("[e28] identity ({}): head parts player {} | copy {} | {}", a_why, pc, tc, pc == tc ? "SAME" : "DIFFERENT");
 		}
 
+		// ----- what a figure reads, base and drawn (D362) ---------------------------
+
+		std::string Rgb(const RE::Color& a_c)
+		{
+			return fmt::format("({},{},{})", a_c.red, a_c.green, a_c.blue);
+		}
+
+		std::string Rgb(const RE::NiColor& a_c)
+		{
+			return fmt::format("({:.3f},{:.3f},{:.3f})", a_c.red, a_c.green, a_c.blue);
+		}
+
+		// The head parts of the record, by name: what she is MADE of.
+		std::string BaseParts(RE::TESNPC* a_npc)
+		{
+			std::vector<std::string> items;
+			if (a_npc && a_npc->headParts) {
+				for (std::int8_t i = 0; i < a_npc->numHeadParts; ++i) {
+					if (auto* part = a_npc->headParts[i]) {
+						items.push_back(fmt::format("{}:{}", static_cast<std::uint32_t>(part->type.get()), part->formEditorID.c_str()));
+					}
+				}
+			}
+			std::sort(items.begin(), items.end());
+			std::string out;
+			for (auto& item : items) {
+				out += (out.empty() ? "" : " ") + item;
+			}
+			return out;
+		}
+
+		// Two lines per figure: the record (parts, hair colour, skin tint) and the
+		// scene graph (the geometries under the face node by name, the colours of
+		// their materials, the skin tint of the body, the 3D root). The second is
+		// what is DRAWN, and only it can show a figure whose record changed and
+		// whose head did not. Reads only.
+		void LogFigure(RE::Actor* a_actor, const char* a_who, const char* a_why)
+		{
+			auto* npc = a_actor ? a_actor->GetActorBase() : nullptr;
+			if (!npc) {
+				spdlog::info("[figure] {} ({}): absent", a_who, a_why);
+				return;
+			}
+			auto* related = npc->headRelatedData;
+			auto* hair = related ? related->hairColor : nullptr;
+			spdlog::info("[figure] {} ({}): base {:08X} parts [{}] | hair colour {:08X} {} | body tint {} | tint layers {}", a_who,
+				a_why, npc->GetFormID(), BaseParts(npc), FormIdOf(hair), hair ? Rgb(hair->color) : std::string("-"),
+				Rgb(npc->bodyTintColor), npc->tintLayers ? npc->tintLayers->size() : 0u);
+
+			using Visit = RE::BSVisit::BSVisitControl;
+			using Feature = RE::BSShaderMaterial::Feature;
+			const auto materialOf = [](RE::BSGeometry* a_geometry) -> RE::BSShaderMaterial* {
+				auto* property = a_geometry ? a_geometry->lightingShaderProp_cast() : nullptr;
+				return property ? property->GetBaseMaterial() : nullptr;
+			};
+
+			auto*       root = a_actor->Get3D(false);
+			std::string drawn;
+			std::string colours;
+			std::size_t count = 0;
+			if (auto* face = root ? a_actor->GetFaceNodeSkinned() : nullptr) {
+				RE::BSVisit::TraverseScenegraphGeometries(face, [&](RE::BSGeometry* a_geometry) {
+					if (!a_geometry) {
+						return Visit::kContinue;
+					}
+					++count;
+					const char* name = a_geometry->name.c_str();
+					drawn += fmt::format("{}{}{}", drawn.empty() ? "" : " ", name, a_geometry->GetAppCulled() ? "(culled)" : "");
+					auto* material = materialOf(a_geometry);
+					if (!material) {
+						return Visit::kContinue;
+					}
+					if (material->GetFeature() == Feature::kHairTint) {
+						colours += fmt::format(" {}=hair{}", name,
+							Rgb(static_cast<RE::BSLightingShaderMaterialHairTint*>(material)->tintColor));
+					} else if (material->GetFeature() == Feature::kFaceGenRGBTint) {
+						colours += fmt::format(" {}=skin{}", name,
+							Rgb(static_cast<RE::BSLightingShaderMaterialFacegenTint*>(material)->tintColor));
+					} else if (material->GetFeature() == Feature::kFaceGen) {
+						auto* tint = static_cast<RE::BSLightingShaderMaterialFacegen*>(material)->tintTexture.get();
+						colours += fmt::format(" {}=facetint[{} {}]", name, static_cast<const void*>(tint), tint ? tint->name.c_str() : "");
+					}
+					return Visit::kContinue;
+				});
+			}
+			std::string body;
+			if (root) {
+				RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geometry) {
+					auto* material = materialOf(a_geometry);
+					if (material && material->GetFeature() == Feature::kFaceGenRGBTint) {
+						body += fmt::format(" {}{}", a_geometry->name.c_str(),
+							Rgb(static_cast<RE::BSLightingShaderMaterialFacegenTint*>(material)->tintColor));
+					}
+					return Visit::kContinue;
+				});
+			}
+			spdlog::info("[figure] {} ({}): drawn {} parts [{}] | colours{} | skin{} | 3D root {}{}", a_who, a_why, count, drawn,
+				colours.empty() ? " none" : colours, body.empty() ? " none" : body, static_cast<const void*>(root),
+				root && root->GetAppCulled() ? " (culled)" : "");
+		}
+
+		// ----- the head parts she is DRAWN with (D363) -----------------------------
+		//
+		// Measured: a preset load, or CopyFace, changes her record, and the hair,
+		// beard, eyes, scar and brows drawn stay the ones she had - the 3D reset
+		// gives the SAME root back. So what is drawn is compared with the record and
+		// each part that differs is swapped with the call the panel already uses for
+		// the player (Appearance). "Drawn" is read from her scene graph, by the
+		// geometry names, which are the head parts' editor IDs. The face itself and
+		// the mouth (misc) are not touched.
+		//
+		// A part that goes and has nothing to take its place is hidden: what the
+		// call does with a null second part is not known, and it is never given one.
+		// A part that comes where none was drawn is given a null first part, as
+		// RaceMenu's own head part slider can.
+		const void*              g_partsRoot = nullptr;  // the 3D the list below is about
+		std::vector<std::string> g_partsHidden;          // geometries hidden here, by name
+
+		constexpr RE::BGSHeadPart::HeadPartType kSwapTypes[] = { RE::BGSHeadPart::HeadPartType::kEyes,
+			RE::BGSHeadPart::HeadPartType::kHair, RE::BGSHeadPart::HeadPartType::kFacialHair,
+			RE::BGSHeadPart::HeadPartType::kScar, RE::BGSHeadPart::HeadPartType::kEyebrows };
+
+		bool HasModel(RE::BGSHeadPart* a_part)
+		{
+			const char* model = a_part ? a_part->GetModel() : nullptr;
+			return model && *model;
+		}
+
+		bool SwapType(RE::BGSHeadPart* a_part)
+		{
+			return std::find(std::begin(kSwapTypes), std::end(kSwapTypes), a_part->type.get()) != std::end(kSwapTypes);
+		}
+
+		struct DrawnPart
+		{
+			RE::BGSHeadPart* part = nullptr;
+			RE::NiAVObject*  object = nullptr;
+		};
+
+		struct PartsRead
+		{
+			std::vector<DrawnPart>        drawn;   // main parts of the swap types, not hidden here
+			std::vector<DrawnPart>        extras;  // extra parts of such parts (hair lines), not hidden here
+			std::vector<DrawnPart>        back;    // hidden here, and the record's again
+			std::vector<RE::BGSHeadPart*> wanted;  // the record's, main parts of the swap types
+			std::vector<RE::BGSHeadPart*> record;  // all of the record's
+			bool                          read = false;
+
+			bool Draws(RE::BGSHeadPart* a_part) const
+			{
+				return std::any_of(drawn.begin(), drawn.end(), [&](const DrawnPart& d) { return d.part == a_part; });
+			}
+			bool Wants(RE::BGSHeadPart* a_part) const
+			{
+				return std::find(wanted.begin(), wanted.end(), a_part) != wanted.end();
+			}
+			bool WantsExtra(RE::BGSHeadPart* a_part) const
+			{
+				return std::any_of(record.begin(), record.end(), [&](RE::BGSHeadPart* r) {
+					return r == a_part || std::find(r->extraParts.begin(), r->extraParts.end(), a_part) != r->extraParts.end();
+				});
+			}
+		};
+
+		bool HiddenHere(RE::NiAVObject* a_object)
+		{
+			return a_object->GetAppCulled() &&
+			       std::find(g_partsHidden.begin(), g_partsHidden.end(), a_object->name.c_str()) != g_partsHidden.end();
+		}
+
+		PartsRead ReadParts(RE::Actor* a_actor)
+		{
+			PartsRead out;
+			auto*     npc = a_actor ? a_actor->GetActorBase() : nullptr;
+			auto*     root = a_actor ? a_actor->Get3D(false) : nullptr;
+			auto*     face = root ? a_actor->GetFaceNodeSkinned() : nullptr;
+			auto*     data = RE::TESDataHandler::GetSingleton();
+			if (!npc || !face || !data) {
+				return out;
+			}
+			out.read = true;
+			if (g_partsRoot != root) {
+				g_partsRoot = root;
+				g_partsHidden.clear();
+			}
+			std::vector<RE::NiAVObject*> shapes;
+			RE::BSVisit::TraverseScenegraphGeometries(face, [&](RE::BSGeometry* a_geometry) {
+				if (a_geometry && !a_geometry->name.empty()) {
+					shapes.push_back(a_geometry);
+				}
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+			for (std::int8_t i = 0; npc->headParts && i < npc->numHeadParts; ++i) {
+				auto* part = npc->headParts[i];
+				if (!part) {
+					continue;
+				}
+				out.record.push_back(part);
+				if (!part->IsExtraPart() && SwapType(part)) {
+					out.wanted.push_back(part);
+				}
+			}
+			// The extra parts that go and come with a hair, a beard and so on. Others (a
+			// mouth the face brings) are none of this module's business.
+			auto&                                       parts = data->GetFormArray<RE::BGSHeadPart>();
+			std::unordered_set<const RE::BGSHeadPart*> owned;
+			for (auto* part : parts) {
+				if (part && !part->IsExtraPart() && SwapType(part)) {
+					owned.insert(part->extraParts.begin(), part->extraParts.end());
+				}
+			}
+			for (auto* part : parts) {
+				if (!part || part->formEditorID.empty()) {
+					continue;
+				}
+				const bool extra = part->IsExtraPart();
+				if (extra ? !owned.contains(part) : !SwapType(part)) {
+					continue;
+				}
+				for (auto* shape : shapes) {
+					// Both are the game's interned strings: one name, one pointer.
+					if (shape->name != part->formEditorID) {
+						continue;
+					}
+					if (HiddenHere(shape)) {
+						if (extra ? out.WantsExtra(part) : out.Wants(part)) {
+							out.back.push_back({ part, shape });
+						}
+						continue;
+					}
+					(extra ? out.extras : out.drawn).push_back({ part, shape });
+				}
+			}
+			return out;
+		}
+
+		// What of her record is not drawn (-), or is drawn and not of her record (+).
+		std::string PartsOff(RE::Actor* a_actor)
+		{
+			const auto  read = ReadParts(a_actor);
+			std::string out;
+			const auto  add = [&out](const char* a_sign, RE::BGSHeadPart* a_part) {
+				out += fmt::format("{}{}{}", out.empty() ? "" : " ", a_sign, a_part->formEditorID.c_str());
+			};
+			if (!read.read) {
+				return "no head";
+			}
+			for (auto* part : read.wanted) {
+				if (HasModel(part) && !read.Draws(part)) {
+					add("-", part);
+				}
+			}
+			for (const auto& d : read.drawn) {
+				if (!read.Wants(d.part)) {
+					add("+", d.part);
+				}
+			}
+			for (const auto& d : read.extras) {
+				if (!read.WantsExtra(d.part)) {
+					add("+", d.part);
+				}
+			}
+			return out;
+		}
+
+		void HidePart(const DrawnPart& a_drawn, const char* a_why)
+		{
+			a_drawn.object->SetAppCulled(true);
+			g_partsHidden.emplace_back(a_drawn.object->name.c_str());
+			spdlog::info("[compare] parts ({}): '{}' hidden, nothing takes its place", a_why, a_drawn.object->name.c_str());
+		}
+
+		// Swaps on HER what differs; never on the player, and only with her own base.
+		void SwapParts(const char* a_why)
+		{
+			BodyStirs();
+			auto* actor = Twin();
+			auto* player = Player();
+			if (!actor || !player || actor == player || !actor->GetActorBase() ||
+				actor->GetActorBase() == player->GetActorBase()) {
+				spdlog::warn("[compare] parts ({}): the copy is not distinct from the character - nothing done", a_why);
+				return;
+			}
+			auto read = ReadParts(actor);
+			if (!read.read) {
+				spdlog::info("[compare] parts ({}): she has no head - nothing done", a_why);
+				return;
+			}
+			if (!read.back.empty()) {
+				// Hidden here before and the record's again: shown, not swapped in twice.
+				for (const auto& d : read.back) {
+					d.object->SetAppCulled(false);
+					spdlog::info("[compare] parts ({}): '{}' shown again", a_why, d.object->name.c_str());
+					std::erase(g_partsHidden, std::string(d.object->name.c_str()));
+				}
+				read = ReadParts(actor);
+			}
+			int swaps = 0;
+			for (const auto type : kSwapTypes) {
+				std::vector<DrawnPart>        gone;
+				std::vector<RE::BGSHeadPart*> come;
+				RE::BGSHeadPart*              bare = nullptr;  // the record's "none" of this type: a part with no model
+				for (const auto& d : read.drawn) {
+					if (d.part->type.get() == type && !read.Wants(d.part)) {
+						gone.push_back(d);
+					}
+				}
+				for (auto* part : read.wanted) {
+					if (part->type.get() != type) {
+						continue;
+					}
+					if (!HasModel(part)) {
+						bare = part;
+					} else if (!read.Draws(part)) {
+						come.push_back(part);
+					}
+				}
+				for (std::size_t i = 0; i < (std::max)(gone.size(), come.size()); ++i) {
+					auto* old = i < gone.size() ? gone[i].part : nullptr;
+					auto* now = i < come.size() ? come[i] : bare;
+					if (!now) {
+						HidePart(gone[i], a_why);
+						continue;
+					}
+					spdlog::info("[compare] parts ({}): type {} Actor::ChangeHeadPart({:08X}, {} -> {}) ...", a_why,
+						static_cast<std::uint32_t>(type), actor->GetFormID(), old ? old->formEditorID.c_str() : "nothing",
+						now->formEditorID.c_str());
+					Appearance::ActorChangeHeadPart(actor, old, now);
+					++swaps;
+				}
+			}
+			spdlog::info("[compare] parts ({}): {} swapped", a_why, swaps);
+		}
+
+		// What the swaps left behind: the hair line of the hair that went. Only where
+		// the part that should be there IS drawn - an old part is better than a hole.
+		void HideStrayParts(const char* a_why)
+		{
+			const auto read = ReadParts(Twin());
+			for (const auto& part : read.wanted) {
+				if (HasModel(part) && !read.Draws(part)) {
+					return;
+				}
+			}
+			for (const auto* list : { &read.drawn, &read.extras }) {
+				for (const auto& d : *list) {
+					if (!(d.part->IsExtraPart() ? read.WantsExtra(d.part) : read.Wants(d.part))) {
+						HidePart(d, a_why);
+					}
+				}
+			}
+		}
+
+		// After an update: the copy made again wears the player's record and is drawn
+		// with what she had. Waits for the face load of the switch-on, whose 3D may
+		// bring the parts by itself; then swaps, and looks again when they had time.
+		void TryParts()
+		{
+			if (g_partsDue == PartsDue::kNo || !g_on || g_rebirth.pending || g_faceBusy) {
+				return;
+			}
+			const auto now = Clock::now();
+			auto*      actor = Twin();
+			if (now < g_partsAt || now < g_faceReadyAt || !actor || !actor->Get3D(false) || !actor->Is3DLoaded()) {
+				return;
+			}
+			if (g_partsDue == PartsDue::kSwap) {
+				LogFigure(actor, "the second figure", "update, before the parts");
+				SwapParts("update");
+				g_partsDue = PartsDue::kLook;
+				g_partsAt = now + kSettle;
+				return;
+			}
+			g_partsDue = PartsDue::kNo;
+			HideStrayParts("update");
+			RefreshLook(actor, "update, the parts");
+			LogFigure(actor, "the second figure", "update, after the parts");
+			const auto off = PartsOff(actor);
+			spdlog::info("[compare] parts (update): {}", off.empty() ? "drawn = record" : "still off: " + off);
+		}
+
 		// The figures of the copy standing in the player's room, a LIST: every
 		// reference whose base is one this module made.
 		void CountFigures(const char* a_why)
@@ -1735,6 +2423,9 @@ namespace Lifecast::Edit::Compare
 
 		bool Stale()
 		{
+			if (g_previewed) {
+				return true;
+			}
 			auto* player = Player();
 			auto* actor = Twin();
 			auto* pbase = player ? player->GetActorBase() : nullptr;
@@ -1797,6 +2488,11 @@ namespace Lifecast::Edit::Compare
 				}
 				g_base->numHeadParts = kept;
 			}
+			if (g_previewed) {
+				// The preset's body went onto her reference; the player's goes back.
+				CopyBody(actor);
+				g_previewed = false;
+			}
 			auto* root = actor->Get3D(false);
 			g_rebirth.oldRoot = root;
 			if (root) {
@@ -1812,6 +2508,7 @@ namespace Lifecast::Edit::Compare
 			g_rebirth.why = a_why;
 			g_rebirth.deadline = Clock::now() + std::chrono::milliseconds(8000);
 			g_settleUntil = Clock::now() + kSettle;
+			BodyStirs();
 			return true;
 		}
 
@@ -1860,6 +2557,8 @@ namespace Lifecast::Edit::Compare
 				return;
 			}
 			Present("the copy was made again");
+			g_partsDue = PartsDue::kSwap;
+			g_partsAt = Clock::now() + kSettle;
 			Panel::Stage::FramePair(true, g_rebirth.left, g_rebirth.right);
 			g_on = true;
 			LogIdentity("update, after");
@@ -1867,11 +2566,404 @@ namespace Lifecast::Edit::Compare
 			Push("update done");
 		}
 
+		// ----- a named preset on the twin (1.7 E10, D362) --------------------------
+		//
+		// "See it before": the .jslot the page names, from the presets folder, is
+		// loaded onto the twin and not onto the player. The route is the one the
+		// switch-on already uses for the face (FaceLoadStart): CharGen.
+		// LoadCharacterPresetEx with the twin as the actor, and under the same
+		// gate - it writes the twin's TESNPC, so it is dispatched only when that
+		// base is provably not the player's. The player is never an argument of
+		// anything here. A refusal is a line in the log and a reply to the page,
+		// and the twin is left as she was.
+		//
+		// The load is only the first half. It writes her record, and a record is
+		// not a drawing: once her 3D has settled, the head parts that differ are
+		// swapped (SwapParts), and the reply leaves only after that. Nothing of the
+		// player's face goes near her on this path - no CopyFace, no FaceByPreset,
+		// no Present.
+		//
+		//   kWaiting     the copy is still being made (the switch-on's own face load
+		//                goes through the Papyrus queue and would land ON the preview)
+		//   kLoading     LoadCharacterPresetEx is out
+		//   kRebuilding  her 3D settles, then her head parts are swapped
+		struct PreviewRun
+		{
+			enum class Stage
+			{
+				kNone,
+				kWaiting,
+				kLoading,
+				kRebuilding
+			};
+
+			Stage             stage = Stage::kNone;
+			std::uint32_t     token = 0;  // a callback of an earlier run carries another one
+			std::string       name;
+			bool              answered = false;  // the page was already told how it ended
+			Clock::time_point deadline{};
+			Clock::time_point settle{};
+			const void*       rootBefore = nullptr;  // before the load
+			const void*       rootOld = nullptr;     // when the load returned
+			bool              swapped = false;       // SwapParts ran
+			Clock::time_point swapUntil{};           // how long its parts may take to be drawn
+			const void*       playerRoot = nullptr;
+			std::string       playerBefore;
+		} g_preview;
+
+		constexpr auto kPreviewReady = std::chrono::milliseconds(10000);
+		constexpr auto kPreviewLoad = std::chrono::milliseconds(15000);
+		constexpr auto kPreviewBody = std::chrono::milliseconds(8000);
+		constexpr auto kPreviewParts = std::chrono::milliseconds(2000);
+
+		// RaceMenu writes tint masks only for the player: on a figure the preset's
+		// skin tone reaches the body and not the face. Said with every preview.
+		constexpr auto kFaceToneNote = "The body shows the preset's skin tone, the face does not: Apply shows both.";
+
+		// Her own hair colour form. LoadCharacterPresetEx WRITES the colour into the
+		// form it is given, and RaceMenu's one mutable form is the one the player's
+		// hair points at.
+		RE::BGSColorForm* g_previewHair = nullptr;
+
+		RE::BGSColorForm* PreviewHair()
+		{
+			if (!g_previewHair) {
+				auto* source = Core::RaceMenuSync::HairColorForm();
+				auto* copy = source ? source->CreateDuplicateForm(true, nullptr) : nullptr;
+				g_previewHair = copy && copy != source ? copy->As<RE::BGSColorForm>() : nullptr;
+				spdlog::info("[compare] preview: hair colour form of her own {:08X} (made from {:08X})", FormIdOf(g_previewHair),
+					FormIdOf(source));
+			}
+			return g_previewHair;
+		}
+
+		bool Previewing() { return g_preview.stage != PreviewRun::Stage::kNone; }
+		bool PreviewRebuilding() { return g_preview.stage == PreviewRun::Stage::kRebuilding; }
+
+		// What of the player a preview must leave alone, in one string.
+		std::string PlayerRead()
+		{
+			auto* npc = Player() ? Player()->GetActorBase() : nullptr;
+			auto* hair = npc && npc->headRelatedData ? npc->headRelatedData->hairColor : nullptr;
+			auto* shared = Core::RaceMenuSync::HairColorForm();
+			return fmt::format("parts [{}] hair {:08X} {} (RaceMenu's form {}) tint {} stamp {:016x}", BaseParts(npc), FormIdOf(hair),
+				hair ? Rgb(hair->color) : std::string("-"), shared ? Rgb(shared->color) : std::string("-"),
+				npc ? Rgb(npc->bodyTintColor) : std::string("-"), FaceStamp(npc));
+		}
+
+		void PreviewReply(const std::string& a_name, bool a_ok, const std::string& a_why, const std::string& a_note = {})
+		{
+			Panel::Bridge::Send("compare-previewed", { { "name", a_name }, { "ok", a_ok }, { "why", a_why }, { "note", a_note } },
+				true);
+		}
+
+		// The end of a run. The page gets one answer per run.
+		void PreviewEnd(bool a_ok, const std::string& a_why, const std::string& a_note = {})
+		{
+			spdlog::info("[compare] preview \"{}\": {}{}{}{}{}", g_preview.name, a_ok ? "done" : "not shown", a_ok ? "" : " - ", a_why,
+				a_note.empty() ? "" : " | note: ", a_note);
+			if (!g_preview.answered) {
+				PreviewReply(g_preview.name, a_ok, a_why, a_note);
+			}
+			const auto token = g_preview.token;
+			g_preview = {};
+			g_preview.token = token + 1;
+		}
+
+		// RaceMenu writes tint masks only for the player. For her it writes the skin
+		// tint of the body, so the skin tone layer of her record is given that same
+		// colour: without it the record holds the head of one person and the body of
+		// another. Her own record only.
+		void SkinToneFollows(RE::TESNPC* a_mine, RE::TESNPC* a_hers)
+		{
+			if (!a_hers || !a_hers->tintLayers || (a_mine && a_mine->tintLayers == a_hers->tintLayers)) {
+				spdlog::info("[compare] preview: skin tone layer NOT written ({})",
+					a_hers && a_hers->tintLayers ? "the list is the player's" : "she has no layers");
+				return;
+			}
+			const auto sex = static_cast<std::uint32_t>(a_hers->GetSex());
+			auto*      face = a_hers->race && sex < RE::SEXES::kTotal ? a_hers->race->faceRelatedData[sex] : nullptr;
+			if (!face || !face->tintMasks) {
+				return;
+			}
+			for (std::uint32_t i = 0; i < a_hers->tintLayers->size(); ++i) {
+				auto* layer = (*a_hers->tintLayers)[i];
+				if (!layer || (a_mine && a_mine->tintLayers && i < a_mine->tintLayers->size() && (*a_mine->tintLayers)[i] == layer)) {
+					continue;
+				}
+				for (const auto* asset : *face->tintMasks) {
+					if (asset && asset->texture.index == layer->tintIndex &&
+						static_cast<std::uint32_t>(asset->texture.skinTone.get()) == static_cast<std::uint32_t>(RE::TintMask::Type::kSkinTone)) {
+						const auto was = layer->tintColor;
+						layer->tintColor.red = a_hers->bodyTintColor.red;
+						layer->tintColor.green = a_hers->bodyTintColor.green;
+						layer->tintColor.blue = a_hers->bodyTintColor.blue;
+						spdlog::info("[compare] preview: skin tone layer {} {} -> {}", layer->tintIndex, Rgb(was), Rgb(layer->tintColor));
+						break;
+					}
+				}
+			}
+		}
+
+		void PreviewLoaded(const std::string& a_name, std::uint32_t a_token, std::uint32_t a_run, bool a_value)
+		{
+			if (g_preview.stage != PreviewRun::Stage::kLoading || g_preview.token != a_token) {
+				spdlog::warn("[compare] preview \"{}\": LoadCharacterPresetEx returned {} for a run that is over", a_name, a_value);
+				if (a_run == g_figureRun) {
+					g_settleUntil = (std::max)(g_settleUntil, Clock::now() + kSettle);
+					BodyStirs();
+				} else {
+					LeavingStir();
+				}
+				return;
+			}
+			spdlog::info("[compare] preview \"{}\": LoadCharacterPresetEx on the second figure returned {}", a_name, a_value);
+			if (!a_value) {
+				return PreviewEnd(false, "RaceMenu could not load this preset");
+			}
+			auto* actor = Twin();
+			auto* npc = actor ? actor->GetActorBase() : nullptr;
+			if (!npc) {
+				return PreviewEnd(false, "the copy is gone");
+			}
+			auto* root = actor->Get3D(false);
+			g_preview.rootOld = root;
+			if (root) {
+				root->SetAppCulled(true);
+			}
+			if (g_on) {
+				LogFigure(actor, "the second figure", "preview, the load returned");
+				SkinToneFollows(Player() ? Player()->GetActorBase() : nullptr, npc);
+				spdlog::info("[compare] preview: the parts of {:08X} are swapped once her 3D settles (root before the load {}, now {})",
+					actor->GetFormID(), g_preview.rootBefore, static_cast<const void*>(root));
+			} else {
+				// Compare went off, or the editor closed, while RaceMenu worked. RaceMenu's
+				// own call asks for a new 3D, so the run still waits for it - to keep it
+				// culled - and does nothing more.
+				spdlog::info("[compare] preview: Compare is off - she is only kept culled");
+			}
+			g_preview.stage = PreviewRun::Stage::kRebuilding;
+			g_preview.deadline = Clock::now() + kPreviewBody;
+			g_preview.settle = Clock::now() + kSettle;
+			g_settleUntil = (std::max)(g_settleUntil, g_preview.settle);
+			BodyStirs();
+		}
+
+		class PreviewDone : public RE::BSScript::IStackCallbackFunctor
+		{
+		public:
+			PreviewDone(std::string a_name, std::uint32_t a_token, std::uint32_t a_run) :
+				_name(std::move(a_name)), _token(a_token), _run(a_run)
+			{}
+
+			void operator()(RE::BSScript::Variable a_result) override
+			{
+				const bool value = a_result.IsBool() && a_result.GetBool();
+				if (auto* tasks = SKSE::GetTaskInterface()) {
+					tasks->AddTask([name = _name, token = _token, run = _run, value]() { PreviewLoaded(name, token, run, value); });
+				}
+			}
+			void SetObject(const RE::BSTSmartPointer<RE::BSScript::Object>&) override {}
+
+		private:
+			std::string   _name;
+			std::uint32_t _token;
+			std::uint32_t _run;
+		};
+
+		// A file name of the presets folder and nothing else: no separator, no
+		// drive, no way up.
+		bool PlainPresetName(const std::string& a_name)
+		{
+			if (a_name.empty() || a_name.size() > 128 || a_name == Preset::Library::kPreviewName) {
+				return false;
+			}
+			if (a_name.find_first_of("\\/:*?\"<>|") != std::string::npos || a_name.find("..") != std::string::npos) {
+				return false;
+			}
+			return a_name.front() != ' ' && a_name.back() != ' ' && a_name.back() != '.';
+		}
+
+		void PreviewLoad()
+		{
+			auto* player = Player();
+			auto* actor = Twin();
+			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+			auto* mine = player ? player->GetActorBase() : nullptr;
+			auto* hers = actor ? actor->GetActorBase() : nullptr;
+			if (!vm || !mine || !hers) {
+				return PreviewEnd(false, "the game is not ready");
+			}
+			// What the load writes must not be the player's: the record, and the two
+			// blocks of it the load writes through a pointer.
+			if (mine == hers || mine->GetFormID() == hers->GetFormID() || (mine->headParts && mine->headParts == hers->headParts) ||
+				(mine->headRelatedData && mine->headRelatedData == hers->headRelatedData)) {
+				return PreviewEnd(false, "the copy is not distinct from the character");
+			}
+			auto* hair = PreviewHair();
+			g_preview.playerRoot = player->Get3D(false);
+			g_preview.playerBefore = PlayerRead();
+			g_preview.rootBefore = actor->Get3D(false);
+			LogFigure(actor, "the second figure", "preview, before");
+			LogFigure(player, "the player", "preview, before");
+			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback(new PreviewDone(g_preview.name, g_preview.token, g_figureRun));
+			auto* args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(actor), std::string(g_preview.name),
+				static_cast<RE::BGSColorForm*>(hair), std::int32_t(-1));
+			g_preview.stage = PreviewRun::Stage::kLoading;
+			g_preview.deadline = Clock::now() + kPreviewLoad;
+			const bool sent = vm->DispatchStaticCall("CharGen", "LoadCharacterPresetEx", args, callback);
+			spdlog::info("[compare] preview \"{}\": CharGen.LoadCharacterPresetEx(figure {:08X}, hair {:08X}, -1) dispatched: {}",
+				g_preview.name, actor->GetFormID(), FormIdOf(hair), sent);
+			if (!sent) {
+				return PreviewEnd(false, "the load was refused");
+			}
+			g_previewed = true;
+		}
+
+		// Her 3D is ready: she is put where she was (Place keeps the turn and the
+		// shift), dressed as the player is, and shown. The camera is not asked
+		// anything: it is the same pair.
+		void PreviewShow()
+		{
+			auto* actor = Twin();
+			auto* now = actor->Get3D(false);
+			spdlog::info("[compare] preview: 3D root {} -> {} -> {} ({})", g_preview.rootBefore, g_preview.rootOld,
+				static_cast<const void*>(now), static_cast<const void*>(now) == g_preview.rootOld ? "the SAME node" : "a new node");
+			now->SetAppCulled(true);
+			if (!g_on) {
+				return PreviewEnd(false, "Compare was turned off");
+			}
+			if (!Place()) {
+				const auto why = g_why;
+				g_on = false;
+				Panel::Stage::FramePair(false, 0.0, 1.0);
+				Push("preview, not placed");
+				return PreviewEnd(false, why);
+			}
+			Dress("a preset was previewed", true);
+			Show();
+			HideStrayParts("preview");
+			RefreshLook(actor, "a preset was previewed");
+			const auto off = PartsOff(actor);
+			spdlog::info("[compare] parts (preview): {}", off.empty() ? "drawn = record" : "still off: " + off);
+			LogFigure(actor, "the second figure", "preview, shown");
+			LogFigure(Player(), "the player", "preview, shown");
+			const auto  after = PlayerRead();
+			const void* root = Player() ? Player()->Get3D(false) : nullptr;
+			spdlog::info("[compare] preview: the player {} | 3D root {} -> {} ({})",
+				after == g_preview.playerBefore ? "reads the SAME" : "reads DIFFERENT: " + g_preview.playerBefore + " -> " + after,
+				g_preview.playerRoot, root, root == g_preview.playerRoot ? "the same node" : "ANOTHER node");
+			PreviewEnd(true, "",
+				off.empty() ? std::string(kFaceToneNote) : std::string(kFaceToneNote) + " Not every head part could be redrawn.");
+		}
+
+		// Called every tick while a preview is in flight.
+		void TryPreview()
+		{
+			if (!Previewing()) {
+				return;
+			}
+			const auto now = Clock::now();
+			auto*      actor = Twin();
+			const bool body = actor && actor->Get3D(false) && actor->Is3DLoaded();
+			switch (g_preview.stage) {
+			case PreviewRun::Stage::kWaiting:
+				if (!g_on || !actor) {
+					return PreviewEnd(false, "Compare was turned off");
+				}
+				if (body && !g_cull && !g_rebirth.pending && !g_faceBusy && now >= g_faceReadyAt &&
+					g_partsDue == PartsDue::kNo) {
+					return PreviewLoad();
+				}
+				if (now >= g_preview.deadline) {
+					return PreviewEnd(false, "the copy is still being made");
+				}
+				return;
+			case PreviewRun::Stage::kLoading:
+				if (now >= g_preview.deadline) {
+					return PreviewEnd(false, "RaceMenu did not answer");
+				}
+				return;
+			case PreviewRun::Stage::kRebuilding:
+				if (!actor) {
+					return PreviewEnd(false, "the copy is gone");
+				}
+				if (!g_on) {
+					// Off in the middle of it: whatever body she has at each instant is
+					// not drawn. The run goes on until the new one is there.
+					if (auto* root = actor->Get3D(false)) {
+						root->SetAppCulled(true);
+					}
+				}
+				if (now >= g_preview.deadline) {
+					if (g_on) {
+						g_on = false;
+						g_why = "the new copy's body did not arrive";
+						Panel::Stage::FramePair(false, 0.0, 1.0);
+						Push("preview failed");
+					}
+					return PreviewEnd(false, "the new copy's body did not arrive");
+				}
+				if (!body || now < g_preview.settle) {
+					return;
+				}
+				if (g_on && !g_preview.swapped) {
+					g_preview.swapped = true;
+					g_preview.swapUntil = now + kPreviewParts;
+					SwapParts("preview");
+					return;
+				}
+				if (g_on && now < g_preview.swapUntil && !PartsOff(actor).empty()) {
+					return;  // the new parts may come on a later tick
+				}
+				return PreviewShow();
+			default:
+				return;
+			}
+		}
+
+		void OnComparePreview(const nlohmann::json& a_data)
+		{
+			const auto name = a_data.is_object() && a_data.contains("name") && a_data["name"].is_string() ?
+			                      a_data["name"].get<std::string>() :
+			                      std::string();
+			const auto refuse = [&name](const char* a_why) {
+				spdlog::info("[compare] preview \"{}\" refused: {} - the second figure is as she was", name, a_why);
+				PreviewReply(name, false, a_why);
+			};
+			if (!PlainPresetName(name)) {
+				return refuse("no valid preset name");
+			}
+			if (Previewing()) {
+				return refuse("a preview is still running");
+			}
+			std::error_code ec;
+			const auto      u8 = std::u8string(name.begin(), name.end());
+			const auto      path = Preset::Library::Folder() / std::filesystem::path(u8 + std::u8string(u8".jslot"));
+			if (!std::filesystem::is_regular_file(path, ec)) {
+				return refuse("the preset file is not in the presets folder");
+			}
+			if (!Session::MenuOpen() || !g_on || !Twin()) {
+				return refuse("turn Compare on first");
+			}
+			g_preview.name = name;
+			g_preview.stage = PreviewRun::Stage::kWaiting;
+			g_preview.deadline = Clock::now() + kPreviewReady;
+			spdlog::info("[compare] preview \"{}\": asked{}", name,
+				g_faceBusy || g_rebirth.pending ? " - it waits for the copy to be made" : "");
+			TryPreview();
+		}
+
 		void OnCompareUpdate(const nlohmann::json& a_data)
 		{
 			if (!Session::MenuOpen() || !g_on) {
 				spdlog::warn("[e28] compare-update with the editor closed or the comparison off - ignored");
 				Push("compare-update ignored");
+				return;
+			}
+			if (Previewing()) {
+				g_why = "a preview is still running";
+				Push("compare-update refused, not now");
 				return;
 			}
 			double left = 0.0;
@@ -1931,7 +3023,7 @@ namespace Lifecast::Edit::Compare
 				spdlog::warn("[compare] compare-turn of {} deg is not a finite step inside 180 - ignored", asked);
 				return;
 			}
-			if (g_rebirth.pending) {
+			if (g_rebirth.pending || PreviewRebuilding()) {
 				spdlog::warn("[compare] compare-turn while a new copy is being made - ignored");
 				return;
 			}
@@ -1989,7 +3081,7 @@ namespace Lifecast::Edit::Compare
 				spdlog::warn("[compare] compare-move without \"across\" or \"depth\" - ignored");
 				return;
 			}
-			if (g_rebirth.pending) {
+			if (g_rebirth.pending || PreviewRebuilding()) {
 				spdlog::warn("[compare] compare-move while a new copy is being made - ignored");
 				return;
 			}
@@ -2062,6 +3154,11 @@ namespace Lifecast::Edit::Compare
 				return;
 			}
 
+			if (wantOn && Previewing()) {
+				g_why = "a preview is still running";
+				Push("compare-set refused, not now");
+				return;
+			}
 			if (wantOn && Stale()) {
 				// E28: the copy was made for another sex or race than the player has
 				// now. A copy is the player as she is, so it is made again.
@@ -2124,6 +3221,7 @@ namespace Lifecast::Edit::Compare
 				CountFigures("the comparison was turned on");
 			} else {
 				Park("the comparison was turned off");
+				Wait("the comparison was turned off");
 				Panel::Stage::FramePair(false, left, right);
 				g_on = false;
 			}
@@ -2135,8 +3233,8 @@ namespace Lifecast::Edit::Compare
 		// Where the twin is BORN: in OnOpened, with the menu already open - this
 		// tick never gives birth. Born there she draws when the console is NOT
 		// open at that moment; born with the console open she gets no render
-		// passes and is never drawn (D267), and reused from an earlier opening
-		// she is not drawn either. The switcher closes the console before the
+		// passes and is never drawn (D267), and brought back from an earlier
+		// opening she is not drawn either, so she never is (LetFiguresGo). The switcher closes the console before the
 		// editor opens when showracemenu is typed into it (D268), so that birth
 		// is the console-closed one; g_available stays as the net for any other
 		// way in.
@@ -2150,22 +3248,15 @@ namespace Lifecast::Edit::Compare
 				if (actor && actor->Get3D(false)) {
 					const auto flash =
 						std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - g_bornAt).count();
-					if (g_bornBodyless) {
-						// Placed with no 3D: nothing of her existed to draw during the gap, so
-						// it is how long she existed WITHOUT a body, not how long she showed.
-						spdlog::info("[compare] the body arrived {} ms after she was placed - she had no 3D until then, "
-									 "so nothing of her was drawn during the gap",
-							flash);
-					} else {
-						// Brought back by Enable with a body already in the world: whether she
-						// drew during the gap is NOT measured by this line.
-						spdlog::info("[compare] the culling tick came {} ms after she was brought back - she had a body, so "
-									 "this is the longest she can have stood visible (not measured)",
-							flash);
-					}
+					// Placed with no 3D: nothing of her existed to draw during the gap, so
+					// it is how long she existed WITHOUT a body, not how long she showed.
+					spdlog::info("[compare] the body arrived {} ms after she was placed - she had no 3D until then, "
+								 "so nothing of her was drawn during the gap",
+						flash);
 					spdlog::info("[compare] the body arrived - {}", Read(actor));
 					Park("the body finally loaded");
 					g_settleUntil = Clock::now() + kSettle;
+					g_bodyUntil = g_settleUntil;
 				}
 			}
 
@@ -2182,14 +3273,27 @@ namespace Lifecast::Edit::Compare
 					Retire("the editor is closed");
 				}
 			}
+			WatchWait();
+			TendLeaving();
+			Reap();
 			TryVanish();
 			TryFinishRebirth();
+			TryParts();
+			TryPreview();
 		}
 
 		void OnOpened()
 		{
 			g_on = false;
+			// Before anything of her state is reset: what is in flight for her is
+			// what says whether she may be disabled now.
+			LetFiguresGo(Previewing());
+			if (Previewing()) {
+				PreviewEnd(false, "the editor was closed");
+			}
+			g_faceBusy = false;
 			g_turn = 0.0f;
+			g_wait = {};
 			Panel::Stage::ClearPairShift();
 			g_why.clear();
 			// Read first, before anything this opening does: the console can still
@@ -2200,31 +3304,17 @@ namespace Lifecast::Edit::Compare
 			auto*      ui = RE::UI::GetSingleton();
 			const bool consoleOpen = ui && ui->IsMenuOpen(RE::Console::MENU_NAME);
 			bool       bornNow = false;
-			bool       reused = false;
-			// She is back before anything else is asked of her, so the page's
-			// first Compare click finds a body and not a figure still gone.
-			if (TwinHere()) {
-				reused = true;
-				Appear("the menu opened");
-			}
-			if (!TwinHere()) {
-				// The measured birth has not happened in this room. Try the
-				// other one anyway - born with the menu already open - because
-				// the alternative is a first opening with no comparison at all,
-				// and the log then says which of the two cases this is.
-				spdlog::warn("[compare] menu opened with no second figure in this room - one is made NOW, with the "
-							 "menu already OPEN - a birth path this module has never measured");
-				bornNow = Make("born with the menu already open");
-			}
+			// The log line says which birth this is: with the menu already open.
+			spdlog::warn("[compare] menu opened with no second figure in this room - one is made NOW, with the "
+						 "menu already OPEN - a birth path this module has never measured");
+			bornNow = Make("born with the menu already open");
 
 			// The figure draws only when she was born in THIS opening with the
-			// console not open. Reused, or born with the console open, she is
-			// present but not drawn, so the button is not offered.
+			// console not open. Born with it open she is present but not drawn, so
+			// the button is not offered.
 			g_available = bornNow && !consoleOpen;
 			if (g_available) {
 				g_availableWhy = "born in this opening with the console not open";
-			} else if (reused) {
-				g_availableWhy = "the figure was reused from an earlier opening and does not draw";
 			} else if (consoleOpen) {
 				g_availableWhy = "the console was open at birth and the figure does not draw";
 			} else {
@@ -2232,7 +3322,7 @@ namespace Lifecast::Edit::Compare
 			}
 			spdlog::info("[compare] availability: {} - {} (console {}, figure {})",
 				g_available ? "AVAILABLE" : "NOT AVAILABLE, the button is not shown", g_availableWhy,
-				consoleOpen ? "OPEN" : "closed", reused ? "reused" : (bornNow ? "born now" : "not made"));
+				consoleOpen ? "OPEN" : "closed", bornNow ? "born now" : "not made");
 
 			// Pushed rather than only reset: the page does not reliably ask
 			// again across a Finish and reopen, which is the defect found
@@ -2244,6 +3334,7 @@ namespace Lifecast::Edit::Compare
 		{
 			if (g_on) {
 				Park("the RaceSex Menu closed");
+				Wait("the RaceSex Menu closed");
 			}
 			if (g_turn != 0.0f) {
 				spdlog::info("[compare] turn: kept 0.0 deg (the editor closed; it was {:+.1f} deg)",
@@ -2263,6 +3354,15 @@ namespace Lifecast::Edit::Compare
 			}
 			g_on = false;
 			g_why.clear();
+			// A preview in flight: the page is told now. With RaceMenu's load out or
+			// her 3D being remade the run goes on, only to keep the new body culled
+			// until she vanishes (TryPreview).
+			if (g_preview.stage == PreviewRun::Stage::kWaiting) {
+				PreviewEnd(false, "the editor was closed");
+			} else if (Previewing()) {
+				g_preview.answered = true;
+				PreviewReply(g_preview.name, false, "the editor was closed");
+			}
 			// E19: she goes when the editor does. TryVanish waits for her body,
 			// and the watch 3 s after the Disable retires her (E36).
 			g_hidePending = true;
@@ -2312,6 +3412,7 @@ namespace Lifecast::Edit::Compare
 		Panel::Bridge::On("compare-update", &OnCompareUpdate);
 		Panel::Bridge::On("compare-turn", &OnCompareTurn);
 		Panel::Bridge::On("compare-move", &OnCompareMove);
+		Panel::Bridge::On("compare-preview", &OnComparePreview);
 #ifdef LIFECAST_TUNING
 		Panel::Bridge::On("compare-dress", &OnCompareDress);
 		Panel::Bridge::On("compare-graph", &OnCompareGraph);
@@ -2328,10 +3429,24 @@ namespace Lifecast::Edit::Compare
 
 	void BeforeSave()
 	{
-		if (g_made.empty()) {
-			return;
+		// Nothing is called on her. A save can come while she stands with her
+		// body loaded (a game that saves as the editor closes), and deleting her
+		// there is the state D356 removes. What keeps her out is KeepOutOfSave.
+		const auto log = [](const RE::ObjectRefHandle& a_handle, const char* a_what) {
+			auto  ptr = a_handle.get();
+			auto* ref = ptr.get();
+			auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+			if (actor && !actor->IsDeleted()) {
+				spdlog::info("[compare] save: {:08X} ({}) is left as she is, the filter keeps her out | {}", actor->GetFormID(),
+					a_what, ReadLeaving(actor));
+			}
+		};
+		for (auto& handle : g_made) {
+			log(handle, "in use or going");
 		}
-		Retire("a save is being written");
+		for (auto& l : g_leaving) {
+			log(l.handle, "let go");
+		}
 	}
 
 	void GameChanged()
@@ -2342,7 +3457,9 @@ namespace Lifecast::Edit::Compare
 		// the load, still in memory, and the next save would write her (D248).
 		// An ID handed out again goes with another base, which the filter
 		// lets through.
+		++g_figureRun;
 		g_made.clear();
+		g_leaving.clear();
 		g_twin = {};
 		g_base = nullptr;
 		g_hidden = false;
@@ -2350,7 +3467,18 @@ namespace Lifecast::Edit::Compare
 		g_watch = false;
 		g_cull = false;
 		g_cellId = 0;
+		g_waits = false;
 		g_on = false;
+		{
+			// A callback of the game being left must not find its run.
+			const auto token = g_preview.token;
+			g_preview = {};
+			g_preview.token = token + 1;
+		}
+		g_previewHair = nullptr;
+		g_previewed = false;
+		g_faceBusy = false;
+		g_partsDue = PartsDue::kNo;
 		g_turn = 0.0f;
 		Panel::Stage::ClearPairShift();
 	}

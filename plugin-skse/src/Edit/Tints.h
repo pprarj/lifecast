@@ -70,6 +70,13 @@
 
 namespace Lifecast::Edit::Tints
 {
+	// The player's tint list, read at the offset of the running game. Use it
+	// instead of RE::PlayerCharacter::GetTintList: the pinned CommonLib reads
+	// that list at the 1.6 offsets on every AE runtime, and game 1.7.99 moved
+	// it 8 bytes, so on 1.7 it hands back the list's size as a pointer (D332).
+	// Same offsets as CommonLib on 1.6. Null on VR or with no player.
+	RE::BSTArray<RE::TintMask*>* PlayerTintList(RE::PlayerCharacter* a_player);
+
 	// Registers the bridge handlers and the session callbacks. Call once, at
 	// kDataLoaded, after Session::Install. Safe to call twice.
 	void Install();

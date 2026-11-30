@@ -170,6 +170,7 @@ const LifecastBelt = (() => {
   const QUICK = [
     { name: "Presets", cat: "Presets", key: "presets" },
     { name: "OBody", cat: "Body", key: "obody" },
+    { name: "Likeness", cat: "Likeness", key: "likeness" },
     { name: "Sculpt", title: "Opens RaceMenu's Sculpt (F4 comes back)", send: "sculpt" },
   ];
   const quick = [];
@@ -232,6 +233,14 @@ const LifecastBelt = (() => {
     apply();
     host.scrollTop = 0;
   }
+
+  // The DLL asks for a region by name (the Likeness's hotkey, likeness.js).
+  document.addEventListener("lifecast-show-region", (e) => {
+    const d = e.detail || {};
+    if (!(!ui.all && !ui.results && ui.cat === d.cat && ui.region === d.key)) {
+      openRegion(d.cat, d.key);
+    }
+  });
 
   function chooseRegion(key) {
     ui.region = key;

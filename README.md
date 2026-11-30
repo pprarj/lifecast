@@ -4,7 +4,7 @@
 
 Lifecast is a modern interface for RaceMenu's character editor. It draws its panel with Prisma UI, with Magelight UI, or with SKSE Menu Framework, and ships one download for each.
 
-**Status: 1.6.2** (all three downloads: Prisma UI, Magelight UI and SKSE Menu Framework). Version 1.4.0, the last one built on Meridian UI, stays on
+**Status: 1.7.0** (all three downloads: Prisma UI, Magelight UI and SKSE Menu Framework). Version 1.4.0, the last one built on Meridian UI, stays on
 [Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/193940) as an old file. Bug reports
 go to the Bugs tab there, or to this repository's issues.
 
@@ -30,6 +30,19 @@ Media Keys Fix matters for the first two: without it the keyboard does not reach
 see if it goes away. The comparison view copies the player's face onto a second figure with
 RaceMenu's own preset loader, and that fix is what covers a crash inside that call under
 hdtSMP64.
+
+## Compatibility
+
+Lifecast is version-independent through Address Library, but it runs on top of RaceMenu, so the RaceMenu installed decides:
+
+| Game version | RaceMenu |
+|---|---|
+| 1.6.1170 | 0.4.20.0 |
+| 1.7.104 | 0.5.0.0 (called a beta by its author) |
+
+On 1.7.104 with RaceMenu 0.5.0.0, make-up may not show right after loading a preset (the preset keeps it). RaceMenu 0.5.0.0 on 1.6.1170 has not been tested with Lifecast.
+
+Optional, detected at runtime: OBody (bodies), RaceMenu Portraits, and Likeness 1.3.0 or newer (the Likeness section, in the Prisma UI and Magelight UI downloads only).
 
 ## License
 

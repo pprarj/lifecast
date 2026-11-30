@@ -3,6 +3,7 @@
 
 #include "Core/Settings.h"
 
+#include "Panel/ActorProtocol.h"
 #include "Panel/Bridge.h"
 
 #include <fstream>
@@ -74,13 +75,34 @@ namespace Lifecast::Core::Settings
 			return a_value.is_string() && (a_value == "all" || a_value == "hybrid");
 		}
 
-		const std::array<Key, 5> kKeys{ {
+		// The actor panel's open key (1.7 E9): a DirectInput scan code, F10 by
+		// default, never one the editor owns.
+		bool IsActorPanelKey(const json& a_value)
+		{
+			return a_value.is_number_integer() && Panel::ActorProtocol::ValidOpenKey(a_value.get<std::int64_t>());
+		}
+
+		// The modifiers of the open key (1.7 E20): 1 Shift, 2 Ctrl, 4 Alt.
+		bool IsActorPanelModifiers(const json& a_value)
+		{
+			return a_value.is_number_integer() && Panel::ActorProtocol::ValidModifiers(a_value.get<std::int64_t>());
+		}
+
+		const std::array<Key, 7> kKeys{ {
 			{ "presetsSort", "name", &IsSortOrder },
 			{ "panelScale", 1.0, &IsPanelScale },
 			{ "sectionsOpen", json::object(), &IsSectionsOpen },
 			{ "backend", "auto", &IsBackend },
 			{ "smfInput", "hybrid", &IsSmfInput },
+			{ "actorPanelKey", Panel::ActorProtocol::kDefaultOpenKey, &IsActorPanelKey },
+			{ "actorPanelModifiers", 0, &IsActorPanelModifiers },
 		} };
+
+		// The two keys that only mean something together.
+		bool IsOpenKeyPart(const std::string& a_name)
+		{
+			return a_name == "actorPanelKey" || a_name == "actorPanelModifiers";
+		}
 
 		json g_values = json::object();
 
@@ -145,6 +167,15 @@ namespace Lifecast::Core::Settings
 				} else {
 					spdlog::warn("[settings] {} = {} is not accepted - {} is used", k.name, it->dump(), k.fallback.dump());
 				}
+			}
+			// Each of the two may be accepted and the pair still not (Alt + Tab).
+			const auto pair = Panel::ActorProtocol::JudgeKey(g_values["actorPanelKey"].get<std::int64_t>(),
+				g_values["actorPanelModifiers"].get<std::int64_t>());
+			if (pair != Panel::ActorProtocol::KeyRefusal::kNone) {
+				spdlog::warn("[settings] actorPanelKey {} with actorPanelModifiers {} is not accepted ({}) - F10 with none is used",
+					g_values["actorPanelKey"].dump(), g_values["actorPanelModifiers"].dump(), Panel::ActorProtocol::WhyKey(pair));
+				g_values["actorPanelKey"] = Panel::ActorProtocol::kDefaultOpenKey;
+				g_values["actorPanelModifiers"] = 0;
 			}
 			for (const auto& [name, value] : file.items()) {
 				if (name != "version" && !Find(name)) {
@@ -214,6 +245,11 @@ namespace Lifecast::Core::Settings
 				Send();
 				return;
 			}
+			if (IsOpenKeyPart(name)) {
+				spdlog::warn("[settings] {} is set together with its pair (actor-key-set), not by settings-set - refused", name);
+				Send();
+				return;
+			}
 			const auto value = a_data.contains("value") ? a_data["value"] : json();
 			if (!key->accepts(value)) {
 				spdlog::warn("[settings] {} = {} is not accepted - kept {}", name, value.dump(), g_values[name].dump());
@@ -255,5 +291,35 @@ namespace Lifecast::Core::Settings
 	{
 		const auto it = g_values.find("smfInput");
 		return it != g_values.end() && IsSmfInput(*it) ? it->get<std::string>() : std::string("all");
+	}
+
+	double PanelScale()
+	{
+		const auto it = g_values.find("panelScale");
+		return it != g_values.end() && IsPanelScale(*it) ? it->get<double>() : 1.0;
+	}
+
+	int ActorPanelKey()
+	{
+		const auto it = g_values.find("actorPanelKey");
+		return it != g_values.end() && IsActorPanelKey(*it) ? it->get<int>() :
+		                                                      static_cast<int>(Panel::ActorProtocol::kDefaultOpenKey);
+	}
+
+	int ActorPanelModifiers()
+	{
+		const auto it = g_values.find("actorPanelModifiers");
+		return it != g_values.end() && IsActorPanelModifiers(*it) ? it->get<int>() : 0;
+	}
+
+	bool SetActorPanelKey(int a_dik, int a_modifiers)
+	{
+		spdlog::info("[settings] actorPanelKey: {} -> {}, actorPanelModifiers: {} -> {}", ActorPanelKey(), a_dik, ActorPanelModifiers(),
+			a_modifiers);
+		g_values["actorPanelKey"] = a_dik;
+		g_values["actorPanelModifiers"] = a_modifiers;
+		const bool written = Write();
+		Send();
+		return written;
 	}
 }

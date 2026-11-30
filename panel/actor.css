@@ -1,0 +1,96 @@
+/* actor.css - the actor panel (actor.js): a column on the left, the world in
+   the rest of the screen. Only while the DLL has the panel open
+   (body.actor-mode); the editor's own panel, stage and bars are hidden then. */
+
+body.actor-mode #panel,
+body.actor-mode #stage,
+body.actor-mode #control-bar,
+body.actor-mode #back-card {
+  display: none !important;
+}
+
+.actor-panel {
+  position: fixed;
+  left: var(--gap);
+  top: var(--gap);
+  bottom: var(--gap);
+  width: var(--panel-col);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  padding: var(--gap);
+  overflow-y: auto;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--text-size);
+}
+
+.actor-panel[hidden] {
+  display: none;
+}
+
+.actor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.actor-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--slider-gap);
+}
+
+.actor-section-title {
+  margin: 0;
+  font-size: var(--section-title-size);
+  font-weight: var(--section-title-weight);
+  color: var(--section-title-color);
+}
+
+.actor-line,
+.actor-note {
+  margin: 0;
+}
+
+.actor-note {
+  color: var(--text-dim);
+}
+
+.actor-note.is-warn {
+  color: var(--warn);
+}
+
+.actor-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 28vh;
+  overflow-y: auto;
+}
+
+.actor-row {
+  text-align: left;
+  padding: calc(3px * var(--panel-scale)) var(--gap);
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.actor-row:hover:not(:disabled) {
+  background: var(--row-hover);
+}
+
+.actor-row.is-selected {
+  background: var(--row-selected);
+  color: var(--accent);
+}
+
+.actor-row:disabled {
+  color: var(--text-dim);
+  cursor: default;
+}

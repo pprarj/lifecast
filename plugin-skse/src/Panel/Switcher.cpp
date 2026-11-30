@@ -622,6 +622,11 @@ namespace Lifecast::Panel::Switcher
 		bool g_installed = false;
 	}
 
+	const void* InputSinkAddress()
+	{
+		return static_cast<const void*>(static_cast<RE::BSTEventSink<RE::InputEvent*>*>(InputSink::GetSingleton()));
+	}
+
 	void Install()
 	{
 		if (g_installed) {

@@ -46,4 +46,8 @@ namespace Lifecast::Panel::Switcher
 	// scene with the film still hidden: the panel gives its focus up and shows
 	// its card, and F4 brings the Lifecast back. Only from the Lifecast.
 	void ShowPortraits();
+
+	// The Switcher's input sink, as an address to compare against the input
+	// manager's list (a diagnostic of the sink order; never dereferenced).
+	const void* InputSinkAddress();
 }

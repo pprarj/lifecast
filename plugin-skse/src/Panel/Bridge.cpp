@@ -6,6 +6,7 @@
 #include "Panel/Panel.h"
 
 #include <atomic>
+#include <cstring>
 #include <chrono>
 #include <thread>
 
@@ -241,8 +242,17 @@ namespace Lifecast::Panel::Bridge
 			return;
 		}
 
-		spdlog::info("[bridge] page->dll raw ({} arg{}): {}",
-			a_argCount, a_argCount == 1 ? "" : "s", Clip(a_arg));
+		// The message that carries a secret (Edit/Likeness.h) is never logged
+		// whole. The test is on the type's name alone, wherever it sits in the
+		// text and however the text is quoted: a line that says too little is
+		// the safe error, a line that says the secret is not.
+		if (std::string_view(a_arg).find("likeness-secret-set") != std::string_view::npos) {
+			spdlog::info("[bridge] page->dll raw ({} arg{}): <a secret - {} chars, not logged>",
+				a_argCount, a_argCount == 1 ? "" : "s", std::strlen(a_arg));
+		} else {
+			spdlog::info("[bridge] page->dll raw ({} arg{}): {}",
+				a_argCount, a_argCount == 1 ? "" : "s", Clip(a_arg));
+		}
 
 		if (a_argCount > 1) {
 			spdlog::warn("[bridge] page->dll: {} extra arguments ignored", a_argCount - 1);

@@ -3,11 +3,16 @@
 
 #include "Panel/MagelightBackend.h"
 
+#include "Core/Settings.h"
 #include "Panel/Bridge.h"
 #include "Panel/Panel.h"
 #include "Version.h"
 
 #include "MagelightUI/MagelightUI_API.h"
+
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 namespace Lifecast::Panel
 {
@@ -18,12 +23,21 @@ namespace Lifecast::Panel
 
 		constexpr auto kModId = "Lifecast";
 		constexpr auto kViewName = "panel";
+		constexpr auto kCardViewName = "card";
 
 		// Relative to the game folder; MO2 serves it from the mod's own
 		// Magelight\Lifecast\views\. Magelight takes an absolute path or one
 		// relative to its own runtime folder, so the absolute one is built
 		// from the game's executable.
 		constexpr auto kPanelFile = "Data\\Magelight\\Lifecast\\views\\index.html";
+		constexpr auto kCardFile = "Data\\Magelight\\Lifecast\\views\\card.html";
+
+		// Magelight's carrier menu: open while a view that takes input is
+		// visible, when it draws in the game's UI pass. It closes about a
+		// second after the last of them is hidden; the card's late log line
+		// reads it after that.
+		constexpr auto kCarrierMenu = "MagelightOverlay";
+		constexpr auto kCarrierRead = std::chrono::milliseconds(1200);
 
 		// The page's globals on this backend. bridge.js builds
 		// window.Lifecast.send/on over the first two, as on Prisma.
@@ -42,6 +56,15 @@ namespace Lifecast::Panel
 		Clock::time_point        g_createdAt{};
 		bool                     g_dead = false;
 		bool                     g_shown = false;
+
+		// The card's own view; 0 when it was refused, its page is missing or
+		// did not load. Game thread.
+		ML::ViewId    g_cardView = 0;
+		std::string   g_cardHtml;
+		bool          g_cardDomReady = false;
+		bool          g_cardShown = false;
+		std::string   g_cardKey;
+		std::uint32_t g_cardCount = 0;
 
 		// Game thread writes these from events; the page-chord listener reads
 		// them on the render thread.
@@ -127,6 +150,9 @@ namespace Lifecast::Panel
 			}
 		}
 
+		// UI mode with the pause flag: asked for by the actor panel only.
+		bool g_pauseWorld = false;
+
 		// Game thread.
 		void IssueFocus(const char* a_when)
 		{
@@ -135,7 +161,8 @@ namespace Lifecast::Panel
 			}
 			// Reclaim: a release of ours that has not run yet is withdrawn
 			// instead of exiting the mode right after this entry.
-			const auto r = g_api->RequestUIMode(g_view, ML::kUIModeFlagReclaim);
+			const auto r = g_api->RequestUIMode(g_view,
+				ML::kUIModeFlagReclaim | (g_pauseWorld ? ML::kUIModeFlagPause : ML::kUIModeFlagNone));
 			g_requested = r == ML::Result::Ok;
 			if (g_requested) {
 				g_focusAtMs = NowMs();
@@ -178,10 +205,94 @@ namespace Lifecast::Panel
 			}
 		}
 
+		// Game thread. The message the page's card.js takes, in the bridge's
+		// own envelope; the panel's scale goes with it, since the page that
+		// sets it is hidden.
+		void PostCard()
+		{
+			const nlohmann::json message{
+				{ "v", Bridge::kProtocolVersion },
+				{ "type", "card" },
+				{ "data", { { "on", true }, { "key", g_cardKey }, { "scale", Core::Settings::PanelScale() } } },
+			};
+			g_api->InteropCall(g_cardView, kReceiveFunction, message.dump().c_str());
+		}
+
+		void HideCardView()
+		{
+			if (g_cardView && g_cardShown) {
+				g_api->ShowView(g_cardView, false);
+			}
+			g_cardShown = false;
+		}
+
+		// Game thread. Magelight closes its carrier menu late, so the state
+		// in the call that hid the panel's view says nothing about it.
+		void ReadCarrierLater()
+		{
+			std::thread([n = g_cardCount]() {
+				std::this_thread::sleep_for(kCarrierRead);
+				if (auto* tasks = SKSE::GetTaskInterface()) {
+					tasks->AddTask([n]() {
+						auto*      ui = RE::UI::GetSingleton();
+						const bool open = ui && ui->IsMenuOpen(kCarrierMenu);
+						spdlog::info("[magelight] card #{}, {} ms later - {} {}, card {}", n, kCarrierRead.count(),
+							kCarrierMenu, open ? "open" : "closed",
+							n == g_cardCount && g_cardShown ? "up" : "not up");
+					});
+				}
+			}).detach();
+		}
+
+		// Game thread. The view or its page is not usable: no card this
+		// session, and the panel goes on hiding without it.
+		void DropCardView(const char* a_why)
+		{
+			HideCardView();
+			g_cardView = 0;
+			spdlog::warn("[magelight] no card - {}; the panel hides without it and the key back still works", a_why);
+		}
+
+		// Game thread. True when the event was the card view's.
+		bool OnCardEvent(const ML::EventData& a_ev)
+		{
+			if (!g_cardView || a_ev.view != g_cardView) {
+				return false;
+			}
+			const char* detail = a_ev.detail ? a_ev.detail : "";
+			switch (a_ev.type) {
+			case ML::Event::ViewDomReady:
+				g_cardDomReady = true;
+				spdlog::info("[magelight] card DOM ready");
+				if (g_cardShown) {
+					PostCard();
+				}
+				return true;
+			case ML::Event::ViewLoadFailed:
+				DropCardView(detail);
+				return true;
+			case ML::Event::ViewDestroyed:
+				g_cardShown = false;
+				DropCardView("its view was destroyed");
+				return true;
+			case ML::Event::ConsoleMessage:
+				if (a_ev.x == 2) {
+					spdlog::warn("[magelight] card page error (line {}): {}", a_ev.y, detail);
+				}
+				return true;
+			default:
+				spdlog::info("[magelight] card event {} ({}, {}) {}", EventName(a_ev.type), a_ev.x, a_ev.y, detail);
+				return true;
+			}
+		}
+
 		// Game thread (CallbackThread::GameThread).
 		void OnEvent(const ML::EventData* a_ev, void*)
 		{
 			if (!a_ev) {
+				return;
+			}
+			if (OnCardEvent(*a_ev)) {
 				return;
 			}
 			const bool ours = g_view != 0 && a_ev->view == g_view;
@@ -195,6 +306,12 @@ namespace Lifecast::Panel
 			case ML::Event::ViewLoadFailed:
 				if (ours) {
 					spdlog::error("[magelight] the page did not load: {}", detail);
+				}
+				return;
+			case ML::Event::ViewDestroyed:
+				if (ours) {
+					HideCardView();
+					spdlog::info("[magelight] event {} ({}, {}) {}", EventName(a_ev->type), a_ev->x, a_ev->y, detail);
 				}
 				return;
 			case ML::Event::UIModeEntered:
@@ -314,6 +431,40 @@ namespace Lifecast::Panel
 				vk, static_cast<int>(r), static_cast<int>(p));
 		}
 
+		// Game thread. After the panel's own view, which does not depend on it.
+		void CreateCardView()
+		{
+			std::error_code ec;
+			if (!std::filesystem::exists(kCardFile, ec)) {
+				DropCardView("its page (card.html) is not installed");
+				return;
+			}
+			ML::ViewDesc d{};
+			d.size = sizeof(ML::ViewDesc);
+			d.name = kCardViewName;
+			d.htmlPath = g_cardHtml.c_str();
+			d.anchor = ML::Anchor::TopLeft;
+			d.fullscreen = true;
+			d.clickThrough = true;
+			d.startVisible = false;
+			d.layer = ML::Layer::Hud;
+			d.uiScale = 0.0f;
+			d.onDomReady = nullptr;
+
+			g_cardDomReady = false;
+			ML::ViewId view = 0;
+			const auto r = g_api->CreateViewEx(g_mod, &d, &view);
+			spdlog::info("[magelight] CreateViewEx(\"{}\") -> {} view {}{}{}", g_cardHtml, static_cast<int>(r), view,
+				r == ML::Result::Ok ? "" : " - ", r == ML::Result::Ok ? "" : LastError());
+			if (r != ML::Result::Ok || !view) {
+				DropCardView("its view was refused");
+				return;
+			}
+			g_cardView = view;
+			const auto s = g_api->RegisterJSListenerEx(g_cardView, kSendListener, &OnPageSend, nullptr);
+			spdlog::info("[magelight] card listener {} -> {}", kSendListener, static_cast<int>(s));
+		}
+
 		class MagelightPanel final : public Backend
 		{
 		public:
@@ -369,6 +520,7 @@ namespace Lifecast::Panel
 				spdlog::info("[magelight] listeners {} -> {}, {} -> {}", kSendListener, static_cast<int>(s), kChordListener,
 					static_cast<int>(c));
 				g_shown = false;
+				CreateCardView();
 				LogState("created");
 				return true;
 			}
@@ -386,6 +538,36 @@ namespace Lifecast::Panel
 				}
 				g_api->ShowView(g_view, a_visible);
 				g_shown = a_visible;
+			}
+
+			bool ShowCard(const char* a_key) override
+			{
+				if (!Exists()) {
+					return false;
+				}
+				// Hiding the panel's view is what gives the mouse back; the
+				// card is only the notice.
+				SetVisible(false);
+				++g_cardCount;
+				g_cardKey = a_key ? a_key : "";
+				if (g_cardView) {
+					if (g_cardDomReady) {
+						PostCard();
+					}
+					g_api->ShowView(g_cardView, true);
+					g_cardShown = true;
+				}
+				spdlog::info("[magelight] card #{} - on screen: {}", g_cardCount,
+					g_cardView ? fmt::format("the card's view {}", g_cardView) : std::string("no view (no card)"));
+				ReadCarrierLater();
+				return false;
+			}
+
+			void HideCard() override
+			{
+				if (Exists()) {
+					HideCardView();
+				}
 			}
 
 			void SetFocused(bool a_focused) override
@@ -408,6 +590,8 @@ namespace Lifecast::Panel
 					GiveFocusBack("asked");
 				}
 			}
+
+			void SetWorldPause(bool a_pause) override { g_pauseWorld = a_pause; }
 
 			bool IsFocused() override { return Exists() && g_own && OwnsMode(); }
 
@@ -447,9 +631,9 @@ namespace Lifecast::Panel
 					return;
 				}
 				spdlog::info("[magelight] {} - view {}, domReady {}, shown {}, own {}, owner {} (mod {}), active {}, wantFocus {}, "
-							 "requested {}",
+							 "requested {}; card view {} shown {}",
 					a_what, g_view, g_domReady.load(), g_shown, g_own.load(), g_api->GetUIModeOwner(), g_mod,
-					g_api->IsUIModeActive(), g_wantFocus.load(), g_requested);
+					g_api->IsUIModeActive(), g_wantFocus.load(), g_requested, g_cardView, g_cardShown);
 			}
 		};
 	}
@@ -510,9 +694,11 @@ namespace Lifecast::Panel
 
 		wchar_t exe[MAX_PATH] = {};
 		::GetModuleFileNameW(nullptr, exe, MAX_PATH);
-		const auto path = std::filesystem::path(exe).parent_path() / kPanelFile;
-		const auto u8 = path.u8string();
+		const auto game = std::filesystem::path(exe).parent_path();
+		const auto u8 = (game / kPanelFile).u8string();
 		g_html.assign(reinterpret_cast<const char*>(u8.data()), u8.size());
+		const auto u8Card = (game / kCardFile).u8string();
+		g_cardHtml.assign(reinterpret_cast<const char*>(u8Card.data()), u8Card.size());
 		spdlog::info("[magelight] RegisterMod(\"{}\") at {} -> mod {}; page {}", kModId, a_moment, g_mod, g_html);
 	}
 }

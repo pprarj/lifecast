@@ -12,6 +12,29 @@
 
 namespace Lifecast::Edit::Tints
 {
+	RE::BSTArray<RE::TintMask*>* PlayerTintList(RE::PlayerCharacter* a_player)
+	{
+		if (!a_player || REL::Module::IsVR()) {
+			return nullptr;
+		}
+		// The overlay list pointer, then the list itself, as CommonLib's
+		// GetTintList reads them: SE, then AE from 1.6.629. Game 1.7.99 put
+		// a new event sink at 0x2D8 and everything after it moved 8 bytes.
+		std::uintptr_t overlay = 0xB28;
+		std::uintptr_t own = 0xB10;
+		if (REL::Module::IsAtLeast(SKSE::RUNTIME_SSE_1_6_629)) {
+			overlay = 0xB30;
+			own = 0xB18;
+		}
+		if (REL::Module::IsAtLeast(SKSE::RUNTIME_SSE_1_7_99)) {
+			overlay += 8;
+			own += 8;
+		}
+		const auto base = reinterpret_cast<std::uintptr_t>(a_player);
+		auto*      over = *reinterpret_cast<RE::BSTArray<RE::TintMask*>**>(base + overlay);
+		return over ? over : reinterpret_cast<RE::BSTArray<RE::TintMask*>*>(base + own);
+	}
+
 	namespace
 	{
 		using Type = RE::TintMask::Type;
@@ -51,7 +74,7 @@ namespace Lifecast::Edit::Tints
 		{
 			std::vector<RE::TintMask*> out;
 			auto*                      player = RE::PlayerCharacter::GetSingleton();
-			auto*                      list = player ? player->GetTintList() : nullptr;
+			auto*                      list = PlayerTintList(player);
 			if (!list) {
 				return out;
 			}
@@ -159,7 +182,7 @@ namespace Lifecast::Edit::Tints
 		void PushTints(const char* a_why)
 		{
 			auto* player = RE::PlayerCharacter::GetSingleton();
-			if (!player || !player->GetTintList()) {
+			if (!PlayerTintList(player)) {
 				spdlog::info("[tints] {}: no player tint list yet - sending not ready", a_why);
 				Panel::Bridge::Send("tints", { { "ready", false }, { "layers", nlohmann::json::array() } });
 				return;
@@ -210,7 +233,7 @@ namespace Lifecast::Edit::Tints
 				layers.push_back(std::move(layer));
 			}
 			spdlog::info("[tints] {}: sending {} layers from {} masks", a_why, layers.size(),
-				player->GetTintList()->size());
+				PlayerTintList(player)->size());
 			Panel::Bridge::Send("tints", { { "ready", true }, { "layers", std::move(layers) } });
 		}
 
@@ -497,7 +520,7 @@ namespace Lifecast::Edit::Tints
 
 		std::vector<std::string> out;
 		auto*                    player = RE::PlayerCharacter::GetSingleton();
-		auto*                    list = player ? player->GetTintList() : nullptr;
+		auto*                    list = PlayerTintList(player);
 		if (!list) {
 			return out;
 		}

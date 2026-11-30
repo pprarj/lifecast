@@ -53,9 +53,31 @@ namespace Lifecast::Panel
 
 		virtual void SetVisible(bool a_visible) = 0;
 
+		// The card that names the key back, while RaceMenu's own film is in
+		// front. Called after the focus was given back. True: the panel's own
+		// page draws it, so Panel:: sends it the "card" message - the default,
+		// the page left on screen without focus. False: the backend drew the
+		// card itself, or could not; either way the panel's page is hidden.
+		virtual bool ShowCard(const char* a_key)
+		{
+			(void)a_key;
+			SetVisible(true);
+			return true;
+		}
+
+		// The card ends: the panel is shown again, or everything is hidden.
+		virtual void HideCard() {}
+
 		// true asks for the keyboard and the mouse; false gives them back.
 		virtual void SetFocused(bool a_focused) = 0;
 		virtual bool IsFocused() = 0;
+
+		// Whether the focus this backend takes also pauses the world (the actor
+		// panel, outside any game menu): Prisma's Focus pause argument, Magelight's
+		// UI mode pause flag. Read when the focus is issued, so set it BEFORE
+		// SetFocused(true). The SMF has no such call: its pause is the Lifecast's own
+		// (Panel/ActorPanel.h), and this does nothing there.
+		virtual void SetWorldPause(bool a_pause) { (void)a_pause; }
 
 		// The way out of a focused panel: up to two DirectInput scan codes
 		// (the second 0 for one key). Pressed while the panel is focused, the

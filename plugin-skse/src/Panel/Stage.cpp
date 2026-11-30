@@ -2328,6 +2328,17 @@ namespace Lifecast::Panel::Stage
 		return true;
 	}
 
+	bool PairRight(double& a_x, double& a_y)
+	{
+		if (!g_frame.have) {
+			return false;
+		}
+		double awayX = 0.0;
+		double awayY = 0.0;
+		PairAxes(a_x, a_y, awayX, awayY);
+		return true;
+	}
+
 	PairShift ShiftPair(double a_across, double a_depth, bool& a_cut)
 	{
 		const double acrossAsked = g_shiftAcross.load(std::memory_order_relaxed) + a_across;

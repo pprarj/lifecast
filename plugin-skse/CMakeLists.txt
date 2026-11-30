@@ -10,7 +10,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     Lifecast
-    VERSION 1.6.2
+    VERSION 1.7.0
     LANGUAGES CXX
 )
 
@@ -68,6 +68,8 @@ add_commonlibsse_plugin(
     SOURCES
         src/plugin.cpp
         src/PluginDeclaration.cpp
+        src/Core/ActorSkin.cpp
+        src/Core/LikenessLink.cpp
         src/Core/ListSig.cpp
         src/Core/Log.cpp
         src/Core/MeridianLink.cpp
@@ -75,6 +77,7 @@ add_commonlibsse_plugin(
         src/Core/RaceMenuSync.cpp
         src/Core/TintRefresh.cpp
         src/Core/SkeeLink.cpp
+        src/Core/SkinCatalog.cpp
         src/Core/Settings.cpp
         src/Edit/Appearance.cpp
         src/Edit/Body.cpp
@@ -84,12 +87,15 @@ add_commonlibsse_plugin(
         src/Edit/Freeze.cpp
         src/Edit/Finish.cpp
         src/Edit/Light.cpp
+        src/Edit/Likeness.cpp
         src/Edit/Overlays.cpp
         src/Edit/RacePresets.cpp
         src/Edit/RaceSex.cpp
         src/Edit/Session.cpp
         src/Edit/Tints.cpp
         src/Edit/Undress.cpp
+        src/Panel/ActorKey.cpp
+        src/Panel/ActorPanel.cpp
         src/Panel/Bridge.cpp
         src/Panel/MagelightBackend.cpp
         src/Panel/MeridianBackend.cpp
@@ -98,6 +104,7 @@ add_commonlibsse_plugin(
         src/Panel/PrismaBackend.cpp
         src/Panel/RaceMenuFilm.cpp
         src/Panel/RaceMenuTabs.cpp
+        src/Panel/Smf/ActorView.cpp
         src/Panel/Smf/Control.cpp
         src/Panel/Smf/DeadKeys.cpp
         src/Panel/Smf/Face.cpp

@@ -15,12 +15,15 @@
 // the engine, through SKSE lifecycle messages, and the only output is
 // Documents/My Games/Skyrim Special Edition/SKSE/Lifecast.log.
 
+#include "Core/LikenessLink.h"
 #include "Core/ListSig.h"
 #include "Core/Log.h"
 #include "Core/MeridianLink.h"
 #include "Core/ObodyLink.h"
 #include "Core/Settings.h"
 #include "Core/SkeeLink.h"
+#include "Core/ActorSkin.h"
+#include "Core/SkinCatalog.h"
 #include "Edit/Appearance.h"
 #include "Edit/Body.h"
 #include "Edit/Compare.h"
@@ -29,11 +32,13 @@
 #include "Edit/Session.h"
 #include "Edit/Freeze.h"
 #include "Edit/Light.h"
+#include "Edit/Likeness.h"
 #include "Edit/Overlays.h"
 #include "Edit/RacePresets.h"
 #include "Edit/RaceSex.h"
 #include "Edit/Tints.h"
 #include "Edit/Undress.h"
+#include "Panel/ActorPanel.h"
 #include "Panel/Pad.h"
 #include "Panel/Panel.h"
 #include "Panel/RaceMenuTabs.h"
@@ -94,6 +99,10 @@ namespace
 			// the pointer in one boot and 63 s in another, so the wait is an
 			// event and never a timer. See Core/ObodyLink.h.
 			Lifecast::Core::ObodyLink::Request();
+
+			// The Likeness, the same way: asked now, its section offered only once
+			// it says it is ready (Core/LikenessLink.h).
+			Lifecast::Core::LikenessLink::Request();
 			break;
 
 		case SKSE::MessagingInterface::kPreLoadGame:
@@ -107,10 +116,14 @@ namespace
 			Lifecast::Edit::Compare::GameChanged();
 			// Without a backend, the player is told once per game session.
 			Lifecast::Panel::OnGameLoaded();
+			Lifecast::Panel::ActorPanel::EnsureInputSinkFirst("kNewGame");
 			break;
 
 		case SKSE::MessagingInterface::kPostLoadGame:
+			// SKEE may have lost the skin strings across the load: write them again.
+			Lifecast::Core::ActorSkin::ReapplyAll("kPostLoadGame");
 			Lifecast::Panel::OnGameLoaded();
+			Lifecast::Panel::ActorPanel::EnsureInputSinkFirst("kPostLoadGame");
 			break;
 
 		case SKSE::MessagingInterface::kSaveGame:
@@ -148,6 +161,10 @@ namespace
 			// OBody's files, for the log only: they separate "not installed"
 			// from "installed and did not answer", and decide nothing.
 			Lifecast::Core::ObodyLink::ReportFiles();
+
+			// The skins the Lifecast can put on an actor: the files of the
+			// catalog folder and the Selector of Skins adapter.
+			Lifecast::Core::SkinCatalog::Load();
 
 			// The panel's own preferences, kept across games.
 			Lifecast::Core::Settings::Install();
@@ -203,6 +220,10 @@ namespace
 			// that put the character in it.
 			Lifecast::Panel::Stage::Install();
 
+			// The panel for the skin and the body of one character, opened
+			// in the world outside any menu.
+			Lifecast::Panel::ActorPanel::Install();
+
 			// The side by side: the character as she was, next to the
 			// character as she is being edited.
 			Lifecast::Edit::Compare::Install();
@@ -214,6 +235,11 @@ namespace
 			Lifecast::Preset::Guard::Install();
 			Lifecast::Preset::Save::Install();
 			Lifecast::Preset::Load::Install();
+
+			// The Likeness section: a description in words, a preset out. It
+			// has no provider of its own - without one the page never shows it.
+			Lifecast::Edit::Likeness::Install();
+			Lifecast::Core::LikenessLink::RegisterHost();
 			break;
 
 		default:
@@ -239,6 +265,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	spdlog::info("{} v{} loaded.",
 		Lifecast::Version::kProjectName, Lifecast::Version::kString);
 
+	Lifecast::Core::ActorSkin::InstallCosave();
 	Lifecast::Core::MeridianLink::Init();
 	Lifecast::Panel::Init();
 

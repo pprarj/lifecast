@@ -61,4 +61,8 @@ namespace Lifecast::Edit::Appearance
 	// was sent are the old ones, and the new ones are rebuilt on the next read
 	// (from the data handler until the menu reopens). Writes nothing to the game.
 	void ListsChanged();
+
+	// Swaps what is DRAWN of one head part on a loaded figure; the record is
+	// the caller's business. Main thread only.
+	void ActorChangeHeadPart(RE::Actor* a_actor, RE::BGSHeadPart* a_old, RE::BGSHeadPart* a_new);
 }

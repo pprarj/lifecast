@@ -200,6 +200,14 @@ namespace Lifecast::Preset::Load
 			bool ok{ false };
 		};
 
+		// A preset name with '/' between folders (Library.h) as the game's
+		// paths write it.
+		std::string Backslashed(std::string a_name)
+		{
+			std::replace(a_name.begin(), a_name.end(), Library::kSeparator, '\\');
+			return a_name;
+		}
+
 		// UI thread. False: the editor is not there, nothing was asked of it.
 		bool LoadThroughTheEditor(std::uint32_t a_id, const std::string& a_name)
 		{
@@ -224,11 +232,18 @@ namespace Lifecast::Preset::Load
 			movie->CreateString(&member, "heard");
 			const std::array<RE::GFxValue, 3> listener{ type, scope, member };
 
-			const std::string file = a_name + ".jslot";
+			// As RaceMenu's own file dialog asks it (D349): the folder the file
+			// is in, and the bare file name - the editor joins the two with a
+			// backslash. A preset in the top folder: kFolder and "<name>.jslot".
+			const auto        slash = a_name.rfind(Library::kSeparator);
+			const std::string file = (slash == std::string::npos ? a_name : a_name.substr(slash + 1)) + ".jslot";
+			const std::string where = slash == std::string::npos ?
+			                              std::string(kFolder) :
+			                              std::string(kFolder) + "\\" + Backslashed(a_name.substr(0, slash));
 			RE::GFxValue      folder;
 			RE::GFxValue      input;
 			RE::GFxValue      ev;
-			movie->CreateString(&folder, kFolder);
+			movie->CreateString(&folder, where.c_str());
 			movie->CreateString(&input, file.c_str());
 			movie->CreateObject(&ev);
 			ev.SetMember("directoryPath", folder);
@@ -240,9 +255,9 @@ namespace Lifecast::Preset::Load
 			const auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
 			editor.Invoke("removeEventListener", listener);
 
-			spdlog::info("[preset-load] #{} RaceMenu's preset editor onLoadFile(\"{}\") invoked {} in {} us - "
+			spdlog::info("[preset-load] #{} RaceMenu's preset editor onLoadFile(\"{}\", \"{}\") invoked {} in {} us - "
 						 "loadedPreset {}, success {}",
-				a_id, file, invoked, us, heard->heard ? "heard" : "NOT heard", heard->ok);
+				a_id, where, file, invoked, us, heard->heard ? "heard" : "NOT heard", heard->ok);
 			Answer(a_id, heard->heard && heard->ok,
 				heard->heard ? "loaded by RaceMenu's editor" : "RaceMenu's editor did not answer");
 			return true;
@@ -361,7 +376,9 @@ namespace Lifecast::Preset::Load
 			auto*      player = RE::PlayerCharacter::GetSingleton();
 			auto*      hairColor = Core::RaceMenuSync::HairColorForm();
 			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback(new Done(id));
-			auto* args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(player), std::string(a_name),
+			// CharGen formats "...\Presets\%s.jslot" with the name, so a
+			// preset in a folder goes with its folders (D349).
+			auto* args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(player), Backslashed(a_name),
 				static_cast<RE::BGSColorForm*>(hairColor), std::int32_t(kFlags));
 			if (!vm || !player || !vm->DispatchStaticCall(kClass, kFunction, args, callback)) {
 				spdlog::warn("[preset-load] #{} DispatchStaticCall({}.{}) refused{}", id, kClass, kFunction,

@@ -69,6 +69,28 @@ namespace Lifecast::Preset::FileName
 		return {};
 	}
 
+	// A preset name with its folders, "Warriors/Nord" (Library.h, D349):
+	// every part, folders included, under the same rule as a name. Empty
+	// when acceptable. Only an existing preset is named this way - a new one
+	// is saved in the top folder.
+	inline std::string PathProblem(std::string_view a_name)
+	{
+		std::size_t start = 0;
+		while (true) {
+			const auto slash = a_name.find('/', start);
+			const auto part = a_name.substr(start, slash == std::string_view::npos ? std::string_view::npos : slash - start);
+			if (auto why = Problem(part); !why.empty()) {
+				return slash == std::string_view::npos ? why : "a folder in the name: " + why;
+			}
+			if (slash == std::string_view::npos) {
+				return {};
+			}
+			start = slash + 1;
+		}
+	}
+
+	inline bool HasFolder(std::string_view a_name) { return a_name.find('/') != std::string_view::npos; }
+
 	// Case-insensitive, which is how the file system compares them.
 	inline bool Same(std::string_view a_left, std::string_view a_right)
 	{

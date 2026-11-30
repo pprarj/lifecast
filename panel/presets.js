@@ -44,7 +44,7 @@
   // The longest preset name the DLL accepts.
   const NAME_MAX = 64;
 
-  let items = [];          // { name, time, size, bad: null | why }
+  let items = [];          // { name, time, size, temp, bad: null | why }
   const infoBy = new Map(); // name (lower case) -> the DLL's description
   let opened = null;       // name of the row whose description is open
   let loadingName = null;  // the preset a load was asked for
@@ -251,8 +251,10 @@
   }
 
   // The first "<name> 2", "<name> 3"... that no preset uses and that stays
-  // within the length the DLL accepts.
+  // within the length the DLL accepts. A new preset goes to the top folder,
+  // so a name with folders ("Warriors/Nord") keeps only its last part.
   function freeName(name) {
+    name = name.slice(name.lastIndexOf("/") + 1);
     for (let i = 2; i < 1000; i++) {
       const suffix = " " + i;
       const candidate = name.slice(0, NAME_MAX - suffix.length).trimEnd() + suffix;
@@ -438,7 +440,10 @@
 
   function render() {
     const query = field.value.trim().toLowerCase();
-    const shown = items.filter((it) => query === "" || it.name.toLowerCase().includes(query));
+    // A temporary of the Likeness keeps its name taken (save, below, asks before
+    // writing over it; freeName skips it) and has no row.
+    const listed = items.filter((it) => !it.temp);
+    const shown = listed.filter((it) => query === "" || it.name.toLowerCase().includes(query));
     shown.sort(sortBy === "time"
       ? (a, b) => b.time - a.time || a.name.localeCompare(b.name)
       : (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
@@ -492,10 +497,10 @@
       }
     }
 
-    const bad = items.filter((it) => it.bad).length;
-    status.textContent = items.length === 0
+    const bad = listed.filter((it) => it.bad).length;
+    status.textContent = listed.length === 0
       ? "No presets in RaceMenu's preset folder."
-      : shown.length + " of " + items.length + " presets" + (bad ? ", " + bad + " unreadable" : "");
+      : shown.length + " of " + listed.length + " presets" + (bad ? ", " + bad + " unreadable" : "");
     if (notice) {
       status.textContent += " - " + notice;
     }
@@ -624,8 +629,17 @@
 
   LifecastBridge.on("presets", (data) => {
     const incoming = data && Array.isArray(data.items) ? data.items : [];
-    items = incoming.map((it) => ({ name: String(it.name), time: Number(it.time) || 0, size: it.size, bad: null }));
+    items = incoming.map((it) => ({
+      name: String(it.name), time: Number(it.time) || 0, size: it.size, temp: it.temp === true, bad: null,
+    }));
     render();
+  });
+
+  // The Likeness section, after its Apply: this section, with the name to save
+  // under about to be typed.
+  document.addEventListener("lifecast-show-save", () => {
+    document.dispatchEvent(new CustomEvent("lifecast-show-region", { detail: { cat: "Presets", key: "presets" } }));
+    setTimeout(() => field.focus(), 80);
   });
 
   LifecastBridge.on("presets-checked", (data) => {
@@ -649,7 +663,9 @@
   // The menu closed: what this section showed during that menu session ends
   // with it - the DLL has already let go of what those boxes stood for. F4
   // does not send this; the boxes stay for the player who comes back.
+  // likeness.js hears it as "lifecast-menu-closed" (one bridge handler per type).
   LifecastBridge.on("menu-closed", () => {
+    document.dispatchEvent(new CustomEvent("lifecast-menu-closed"));
     guard.hidden = true;
     fallback.hidden = true;
     hidePreview(false);
@@ -689,6 +705,8 @@
   });
 
   LifecastBridge.on("preset-loaded", (data) => {
+    // One handler per type: the Likeness section hears this load through the page.
+    document.dispatchEvent(new CustomEvent("lifecast-preset-loaded", { detail: data }));
     loading = false;
     loadingName = null;
     if (data && data.ok) {

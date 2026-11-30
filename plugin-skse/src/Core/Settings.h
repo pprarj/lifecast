@@ -68,6 +68,19 @@
 //                                      form (Panel/SmfBackend.h); "all". Read
 //                                      when the view opens; the view itself
 //                                      offers the switch (1.6 E2, temporary)
+//
+// THE KEYS (1.7):
+//
+//   actorPanelKey        a DirectInput   the key that opens the actor panel
+//                        scan code       (Panel/ActorPanel.h); 68, F10
+//   actorPanelModifiers  0 to 7          what must be held with it: 1 Shift,
+//                                        2 Ctrl, 4 Alt, added up; 0. A file
+//                                        without it is the key alone, as
+//                                        before. The two are judged as a pair
+//                                        (Panel/ActorProtocol.h, JudgeKey) and
+//                                        only set together, through
+//                                        Panel/ActorKey.h: a settings-set for
+//                                        either is refused
 
 #pragma once
 
@@ -87,4 +100,20 @@ namespace Lifecast::Core::Settings
 	// The "smfInput" key: "all" or "hybrid" (Panel/SmfBackend.h). "all" before
 	// Install() has read the file.
 	std::string SmfInput();
+
+	// The "panelScale" key, 0.8 to 2.5. 1 before Install() has read the file.
+	double PanelScale();
+
+	// The "actorPanelKey" key: the DirectInput scan code that opens the actor
+	// panel (Panel/ActorPanel.h). F10 before Install() has read the file.
+	int ActorPanelKey();
+
+	// The "actorPanelModifiers" key: 1 Shift, 2 Ctrl, 4 Alt. 0 before Install()
+	// has read the file.
+	int ActorPanelModifiers();
+
+	// Keeps both, in one write, and tells the page. The pair must have been
+	// judged already. False: it could not be written, and holds for this game
+	// only. Game thread.
+	bool SetActorPanelKey(int a_dik, int a_modifiers);
 }

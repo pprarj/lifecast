@@ -411,16 +411,6 @@ namespace Lifecast::Edit::Appearance
 		Clock::time_point             g_lastPartSwap{};
 		Clock::time_point             g_lastWeight{};
 
-		// The game's Actor::ChangeHeadPart(old, new). Not in the CommonLib
-		// version this plugin pins; the IDs are the ones later CommonLibSSE-NG
-		// releases declare for it.
-		void ActorChangeHeadPart(RE::Actor* a_actor, HeadPart* a_old, HeadPart* a_new)
-		{
-			using func_t = void (*)(RE::Actor*, HeadPart*, HeadPart*);
-			static REL::Relocation<func_t> func{ RELOCATION_ID(26468, 27063) };
-			func(a_actor, a_old, a_new);
-		}
-
 		void ShowParts()
 		{
 			auto* player = RE::PlayerCharacter::GetSingleton();
@@ -949,6 +939,16 @@ namespace Lifecast::Edit::Appearance
 		spdlog::info("[fit] {} values replaced; the caller redraws, and the nine are read again after it", changed);
 		FitReport("after the write");
 		g_fitPending = true;
+	}
+
+	// The game's Actor::ChangeHeadPart(old, new). Not in the CommonLib
+	// version this plugin pins; the IDs are the ones later CommonLibSSE-NG
+	// releases declare for it.
+	void ActorChangeHeadPart(RE::Actor* a_actor, RE::BGSHeadPart* a_old, RE::BGSHeadPart* a_new)
+	{
+		using func_t = void (*)(RE::Actor*, RE::BGSHeadPart*, RE::BGSHeadPart*);
+		static REL::Relocation<func_t> func{ RELOCATION_ID(26468, 27063) };
+		func(a_actor, a_old, a_new);
 	}
 
 	void Install()

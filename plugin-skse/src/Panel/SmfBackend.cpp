@@ -3,9 +3,11 @@
 
 #include "Panel/SmfBackend.h"
 
+#include "Panel/ActorKey.h"
 #include "Panel/Bridge.h"
 #include "Panel/Panel.h"
 #include "Panel/Smf/DeadKeys.h"
+#include "Panel/Smf/Keys.h"
 #include "Panel/Smf/Theme.h"
 #include "Panel/Smf/View.h"
 #include "Panel/Stage.h"
@@ -77,21 +79,6 @@ namespace Lifecast::Panel
 			auto* c = RE::MenuCursor::GetSingleton();
 			a_x = c ? c->GetRuntimeData().cursorPosX : -1.0f;
 			a_y = c ? c->GetRuntimeData().cursorPosY : -1.0f;
-		}
-
-		// F1-F12 as the game's scan codes to ImGui's keys; 0 for any other.
-		int ImGuiKeyOf(std::uint32_t a_dik)
-		{
-			if (a_dik >= 0x3B && a_dik <= 0x44) {
-				return IG::ImGuiKey_F1 + static_cast<int>(a_dik - 0x3B);
-			}
-			if (a_dik == 0x57) {
-				return IG::ImGuiKey_F1 + 10;
-			}
-			if (a_dik == 0x58) {
-				return IG::ImGuiKey_F12;
-			}
-			return 0;
 		}
 
 		void SetBlock(bool a_block)
@@ -233,8 +220,9 @@ namespace Lifecast::Panel
 			}
 			if (block) {
 				Smf::DeadKeys::Frame(io);
-				const int key = ImGuiKeyOf(g_chordDik.load());
-				if (key && IG::IsKeyPressed(static_cast<IG::ImGuiKey>(key), false)) {
+				const int key = Smf::Keys::ImGuiKeyOf(g_chordDik.load());
+				// not while Settings listens for the actor panel's key: what is pressed is for it
+				if (key && !ActorKey::Capturing() && IG::IsKeyPressed(static_cast<IG::ImGuiKey>(key), false)) {
 					PostExit("ImGui");
 				}
 			}
@@ -421,8 +409,8 @@ namespace Lifecast::Panel
 
 			void ArmChord(std::uint32_t a_key1, std::uint32_t a_key2) override
 			{
-				if (ImGuiKeyOf(a_key1) == 0) {
-					spdlog::warn("[smf] exit chord 0x{:X} is not F1-F12 - ImGui cannot hear it while the window holds the input",
+				if (Smf::Keys::ImGuiKeyOf(a_key1) == 0) {
+					spdlog::warn("[smf] exit chord 0x{:X} is not a key the window hears - ImGui cannot hear it while the window holds the input",
 						a_key1);
 				}
 				if (a_key2 != 0) {

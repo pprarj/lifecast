@@ -4,6 +4,7 @@
 #include "Edit/RacePresets.h"
 
 #include "Edit/Session.h"
+#include "Edit/Tints.h"
 #include "Core/ListSig.h"
 #include "Panel/Bridge.h"
 #include "Panel/RaceMenuFilm.h"
@@ -220,7 +221,7 @@ namespace Lifecast::Edit::RacePresets
 			spdlog::info("[race-presets]   {} tintlayers: n={}{}", a_tag, count, layers);
 			if (a_player) {
 				auto*       player = RE::PlayerCharacter::GetSingleton();
-				auto*       list = player ? player->GetTintList() : nullptr;
+				auto*       list = Tints::PlayerTintList(player);
 				std::string masks;
 				int         lit = 0;
 				if (list) {

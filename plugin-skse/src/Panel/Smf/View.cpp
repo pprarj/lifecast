@@ -3,12 +3,15 @@
 
 #include "Panel/Smf/View.h"
 
+#include "Panel/ActorProtocol.h"
+#include "Panel/Smf/ActorView.h"
 #include "Panel/Smf/Common.h"
 #include "Panel/Smf/Control.h"
 #include "Panel/Smf/DeadKeys.h"
 #include "Panel/Smf/Face.h"
 #include "Panel/Smf/Groups.h"
 #include "Panel/Smf/History.h"
+#include "Panel/Smf/Keys.h"
 #include "Panel/Smf/Presets.h"
 #include "Panel/Smf/Skin.h"
 #include "Panel/Smf/Theme.h"
@@ -666,6 +669,7 @@ namespace Lifecast::Panel::Smf
 		void AskAll()
 		{
 			Send("settings-get");
+			Send("actor-key-get");
 			Send("racemenu-categories-get");
 			Send("sliders-get");
 			Send("stage-get");
@@ -1020,6 +1024,102 @@ namespace Lifecast::Panel::Smf
 			Send("settings-set", { { "key", "panelScale" }, { "value", static_cast<double>(to) } });
 		}
 
+		// ----------------------------------------------------------- the actor panel's key
+		// The page's section (actorkey.js), on the same messages (Panel/ActorKey.h).
+		struct ActorKeyState
+		{
+			std::string text = "F10";
+			int         modifiers = 0;
+			bool        listening = false;
+			std::string why;
+			std::string warn;
+		};
+		ActorKeyState     g_actorKey;
+		bool              g_actorKeyFocus = false;  // the focus goes back to Change
+		Clock::time_point g_actorKeyUntil{};        // the press that was captured is not also a click
+
+		// While Settings waits for a key, and for the moment after it: the key
+		// pressed is the answer, and no shortcut of the view acts on it.
+		bool CapturingKey()
+		{
+			return g_actorKey.listening || Clock::now() < g_actorKeyUntil;
+		}
+
+		void OnActorKey(const json& a_data)
+		{
+			const bool was = g_actorKey.listening;
+			g_actorKey.text = a_data.value("text", std::string("?"));
+			g_actorKey.modifiers = a_data.value("modifiers", 0);
+			g_actorKey.listening = a_data.value("listening", false);
+			g_actorKey.why = a_data.value("why", std::string());
+			g_actorKey.warn = a_data.value("warn", std::string());
+			if (was && !g_actorKey.listening) {
+				g_actorKeyFocus = true;
+				g_actorKeyUntil = Clock::now() + std::chrono::milliseconds(300);
+			}
+			Common::LayoutSoon();
+		}
+
+		void DrawActorKey()
+		{
+			Theme::Group("Actor panel key");
+			IG::TextDisabled("Opens and closes the skin and body panel in the game world.");
+			const bool listening = g_actorKey.listening;
+			if (listening) {
+				if (const int dik = Keys::PressedNow()) {
+					Send("actor-key-heard", { { "dik", dik } });
+				}
+			}
+			IG::TextUnformatted(listening ? "Press a key (Esc cancels)" : g_actorKey.text.c_str());
+			Rect("actor-key-text");
+			const bool quiet = CapturingKey() && !listening;
+			const bool byKey = listening && Keys::PressedNow() != 0;
+			if (IG::Button(listening ? "Cancel###actor-key-change" : "Change###actor-key-change") && !quiet && !byKey) {
+				Send("actor-key-listen", { { "on", !listening } });
+			}
+			Rect("actor-key-change");
+			if (g_actorKeyFocus) {
+				g_actorKeyFocus = false;
+				IG::SetKeyboardFocusHere(-1);
+			}
+			IG::SameLine();
+			if (IG::Button("Reset to F10###actor-key-reset") && !CapturingKey()) {
+				Send("actor-key-reset");
+			}
+			Rect("actor-key-reset");
+			IG::BeginDisabled(listening);
+			const struct
+			{
+				const char* label;
+				int         bit;
+				const char* rect;
+			} boxes[] = { { "Shift", ActorProtocol::kShift, "actor-key-shift" }, { "Ctrl", ActorProtocol::kCtrl, "actor-key-ctrl" },
+				{ "Alt", ActorProtocol::kAlt, "actor-key-alt" } };
+			for (const auto& b : boxes) {
+				if (b.bit != ActorProtocol::kShift) {
+					IG::SameLine();
+				}
+				bool on = (g_actorKey.modifiers & b.bit) != 0;
+				if (IG::Checkbox(b.label, &on) && !quiet) {
+					Send("actor-key-set", { { "modifiers", g_actorKey.modifiers ^ b.bit } });
+				}
+				Rect(b.rect);
+			}
+			IG::EndDisabled();
+			if (!g_actorKey.why.empty()) {
+				IG::PushTextWrapPos(0.0f);
+				IG::TextColored(Theme::Color::Bad(), "%s", g_actorKey.why.c_str());
+				IG::PopTextWrapPos();
+				Rect("actor-key-why");
+			}
+			if (!g_actorKey.warn.empty()) {
+				IG::PushTextWrapPos(0.0f);
+				IG::TextColored(Theme::Color::Warn(), "%s", g_actorKey.warn.c_str());
+				IG::PopTextWrapPos();
+				Rect("actor-key-warn");
+			}
+		}
+
 		void DrawSettings()
 		{
 			std::string status;
@@ -1051,6 +1151,8 @@ namespace Lifecast::Panel::Smf
 			Rect("scale-up");
 			IG::SetItemTooltip("Bigger");
 			IG::EndDisabled();
+			IG::Separator();
+			DrawActorKey();
 		}
 
 		// ----------------------------------------------------------- sections
@@ -2175,10 +2277,12 @@ namespace Lifecast::Panel::Smf
 			}
 		} else if (type == "stage-visible") {
 			g_stageVisible = data.value("on", true);
+		} else if (type == "actor-key") {
+			OnActorKey(data);
 		} else if (type == "key-lalt") {
 			LeftAlt("the game's input");
-		} else if (!Control::Receive(type, data) && !Face::Receive(type, data) && !Skin::Receive(type, data) &&
-				   !Presets::Receive(type, data)) {
+		} else if (!ActorView::Receive(type, data) && !Control::Receive(type, data) && !Face::Receive(type, data) &&
+				   !Skin::Receive(type, data) && !Presets::Receive(type, data)) {
 			++g_ignored;
 		}
 		// A list stamp is answered within seconds (Core/ListSig.cpp); the
@@ -2209,6 +2313,10 @@ namespace Lifecast::Panel::Smf
 			return f;
 		}
 		std::lock_guard l(g_mx);
+		if (ActorView::Active()) {
+			// The actor panel (1.7 E9) is the only thing on screen.
+			return ActorView::Draw(a_holds);
+		}
 		if (g_card) {
 			// RaceMenu's film is in front and has the mouse: what the game's
 			// input heard meanwhile is RaceMenu's, not a drag for the stage.
@@ -2229,7 +2337,7 @@ namespace Lifecast::Panel::Smf
 		{
 			static bool s_alt = false;
 			const bool  alt = IG::IsKeyDown(IG::ImGuiKey_LeftAlt) || (io->KeyAlt && !io->KeyCtrl);
-			if (a_holds && alt && !s_alt) {
+			if (a_holds && alt && !s_alt && !CapturingKey()) {
 				LeftAlt("ImGui");
 			}
 			s_alt = alt;
@@ -2389,7 +2497,8 @@ namespace Lifecast::Panel::Smf
 		f.wantText = io->WantTextInput;
 		f.drawn = true;
 		// undokeys.js: Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z - the text fields keep theirs
-		History::Keys(io->WantTextInput);
+		// captured keys are not undo: the field form reads them and does nothing
+		History::Keys(io->WantTextInput || CapturingKey());
 		const int first = open ? 1 : 0;
 		g_lastLayout = open ? fmt::format("window {:.0f},{:.0f},{:.0f},{:.0f}", panelBox.x0, panelBox.y0, panelBox.x1, panelBox.y1) :
 		                      std::string("window none");
@@ -2457,7 +2566,9 @@ namespace Lifecast::Panel::Smf
 
 	bool Hybrid()
 	{
-		return g_hybrid;
+		// The actor panel opens in the world, where RaceMenu's cursor does
+		// not move: it holds the input as a whole (the "all" form).
+		return g_hybrid && !ActorView::Active();
 	}
 
 	bool Card()
@@ -2479,6 +2590,7 @@ namespace Lifecast::Panel::Smf
 					 "distance {:.1f}, lift {:.1f}, pan {:.1f}, visible {}, {} drag(s) ({} from the game's input), {} wheel(s)",
 			a_what, g_stage.ready, g_stage.free, g_stage.forced, g_stage.lock, g_stage.tilt, g_stage.tiltDeg, g_stage.turn,
 			g_stage.distance, g_stage.lift, g_stage.pan, g_stageVisible, g_drags, g_gameDrags, g_wheels);
+		ActorView::LogState(a_what);
 		Control::LogState(a_what);
 		Face::LogState(a_what);
 		Skin::LogState(a_what);

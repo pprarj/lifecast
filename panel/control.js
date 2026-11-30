@@ -295,15 +295,16 @@
     }
   });
 
-  compareButton.addEventListener("click", () => {
+  // Returns why it was not sent, or "" when it was.
+  function setCompare(on) {
     if (compareBusy) {
-      return;
+      return "Compare is busy";
     }
     const where = frame();
     compareBusy = true;
     compareNote.textContent = "";
     renderCompare();
-    const message = { on: !compareOn };
+    const message = { on: on };
     if (where) {
       message.frame = where;
     }
@@ -311,7 +312,23 @@
       compareBusy = false;
       compareNote.textContent = "No bridge to the game - nothing was done.";
       renderCompare();
+      return "no bridge to the game";
     }
+    return "";
+  }
+
+  compareButton.addEventListener("click", () => {
+    setCompare(!compareOn);
+  });
+
+  // Another section asks for Compare on (likeness.js, Preview). The answer is in
+  // the event's own detail, and what came of it in "lifecast-compare" below.
+  document.addEventListener("lifecast-compare-on", (e) => {
+    if (!e.detail) {
+      return;
+    }
+    e.detail.why = setCompare(true);
+    e.detail.ok = e.detail.why === "";
   });
 
   LifecastBridge.on("compare", (data) => {
@@ -324,7 +341,8 @@
     renderCompare();
     // The bridge keeps one handler per message type and this file owns "compare", so stage.js (Shift + drag turns
     // the copy) is told through the document, as look.js does with "lifecast-look".
-    document.dispatchEvent(new CustomEvent("lifecast-compare", { detail: { on: compareOn } }));
+    document.dispatchEvent(new CustomEvent("lifecast-compare",
+      { detail: { on: compareOn, why: compareNote.textContent } }));
   });
 
   LifecastBridge.whenAttached((ok) => {
