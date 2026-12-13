@@ -5,7 +5,7 @@
 // src/Core/Jslot.cpp at commit cb5eb7b. Changed on copy: the namespace (now
 // Lifecast::Jslot), and comments that pointed to that project's documents,
 // test fixtures and phase numbers, reworded to say the fact instead. The
-// logic is unchanged.
+// logic is unchanged, but for a null list read as absent (D437).
 
 #include "Jslot.h"
 
@@ -76,6 +76,15 @@ namespace Lifecast::Jslot
             Json value = *it;
             a_obj.erase(it);
             return value;
+        }
+
+        // A list of the file's root. RaceMenu writes null for a list that has
+        // nothing in it (an NPC with no tints), so null reads as absent (D437);
+        // it is left among the raw sections, and is written back as it came.
+        std::optional<Json> TakeList(Json& a_obj, const char* a_key)
+        {
+            const auto it = a_obj.find(a_key);
+            return it == a_obj.end() || it->is_null() ? std::nullopt : TakeRaw(a_obj, a_key);
         }
 
         ActorData ParseActor(const Json& a_json, const std::string& a_path)
@@ -337,21 +346,21 @@ namespace Lifecast::Jslot
             Fail("$", "required key 'actor' is missing");
         }
 
-        if (auto bodyMorphs = TakeRaw(rest, "bodyMorphs")) {
+        if (auto bodyMorphs = TakeList(rest, "bodyMorphs")) {
             out.bodyMorphs = ParseArray<BodyMorph>(*bodyMorphs, "$.bodyMorphs", ParseBodyMorph);
         }
-        if (auto faceTextures = TakeRaw(rest, "faceTextures")) {
+        if (auto faceTextures = TakeList(rest, "faceTextures")) {
             out.faceTextures =
                 ParseArray<FaceTexture>(*faceTextures, "$.faceTextures", ParseFaceTexture);
         }
 
-        if (auto headParts = TakeRaw(rest, "headParts")) {
+        if (auto headParts = TakeList(rest, "headParts")) {
             out.headParts = ParseArray<HeadPart>(*headParts, "$.headParts", ParseHeadPart);
-        } else {
+        } else if (!rest.contains("headParts")) {
             Fail("$", "required key 'headParts' is missing");
         }
 
-        if (auto modNames = TakeRaw(rest, "modNames")) {
+        if (auto modNames = TakeList(rest, "modNames")) {
             RequireArray(*modNames, "$.modNames");
             try {
                 out.modNames = modNames->get<std::vector<std::string>>();
@@ -359,7 +368,7 @@ namespace Lifecast::Jslot
                 Fail("$.modNames", e.what());
             }
         }
-        if (auto mods = TakeRaw(rest, "mods")) {
+        if (auto mods = TakeList(rest, "mods")) {
             out.mods = ParseArray<ModEntry>(*mods, "$.mods", ParseModEntry);
         }
 
@@ -369,7 +378,7 @@ namespace Lifecast::Jslot
             Fail("$", "required key 'morphs' is missing");
         }
 
-        if (auto tintInfo = TakeRaw(rest, "tintInfo")) {
+        if (auto tintInfo = TakeList(rest, "tintInfo")) {
             out.tintInfo = ParseArray<TintLayer>(*tintInfo, "$.tintInfo", ParseTintLayer);
         }
 
@@ -409,7 +418,7 @@ namespace Lifecast::Jslot
             }
             out["faceTextures"] = std::move(arr);
         }
-        {
+        if (!headParts.empty() || !out.contains("headParts")) {
             Json arr = Json::array();
             for (const auto& part : headParts) {
                 arr.push_back(EmitHeadPart(part));

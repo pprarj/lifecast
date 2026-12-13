@@ -62,5 +62,12 @@ namespace Lifecast::Core::ActorSkin
 	// has which catalog entry - in the SKSE cosave, and writes the entry
 	// again after every load. Only catalog entries are recorded.
 	void InstallCosave();                 // once, from SKSEPluginLoad
+
+	// Another module's record in the same co-save (one unique id per plugin).
+	// The load handler returns whether the record was its own.
+	using ExtraSave = void (*)(SKSE::SerializationInterface*);
+	using ExtraLoad = bool (*)(SKSE::SerializationInterface*, std::uint32_t a_type, std::uint32_t a_version, std::uint32_t a_length);
+	using ExtraRevert = void (*)(SKSE::SerializationInterface*);
+	void AddCosaveRecord(ExtraSave a_save, ExtraLoad a_load, ExtraRevert a_revert);  // before the first save or load
 	void ReapplyAll(const char* a_why);   // after a load (kPostLoadGame)
 }

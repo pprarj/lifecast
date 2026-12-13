@@ -3,8 +3,13 @@
 
 #include "Panel/Stage.h"
 
+#include "Edit/Compare.h"
+#include "Edit/EditedActor.h"
 #include "Edit/Session.h"
 #include "Panel/Bridge.h"
+#include "Panel/HiddenOnes.h"
+#include "Panel/NpcCamera.h"
+#include "Panel/VrStage.h"
 
 #include <array>
 #include <atomic>
@@ -146,6 +151,10 @@ namespace Lifecast::Panel::Stage
 		// so it is relaxed.
 		std::atomic<bool> g_moving{ false };
 
+		// The same for the camera around an NPC (D442): its slide is its own,
+		// and the player's numbers above are never touched by it.
+		std::atomic<bool> g_npcMoving{ false };
+
 		// The slide under way, for the log: this is the measurement the change
 		// exists to produce, and there is nowhere else to take it from.
 		std::uint32_t     g_ticks = 0;
@@ -154,6 +163,10 @@ namespace Lifecast::Panel::Stage
 		double            g_worstUs = 0.0;
 
 		// ----- requests from the page (game thread), folded ----------------------
+
+		// E25: the middle of the page's character view, 0..1; -1 unknown. Where
+		// the NPC's head is put (AimAtNpc). Any thread.
+		std::atomic<double> g_frameMid{ -1.0 };
 
 		struct Pending
 		{
@@ -400,6 +413,12 @@ namespace Lifecast::Panel::Stage
 
 		bool SetCameraPos(RE::GFxMovieView* a_movie, RE::GFxValue& a_cg, const RE::NiPoint3& a_p)
 		{
+#ifdef LIFECAST_VR
+			// D383: the menu camera is not moved in VR - the headset is the camera.
+			if (::Lifecast::Core::VrLog::CameraOff("camera position (SetRaceSexCameraPos)")) {
+				return false;
+			}
+#endif
 			RE::GFxValue obj;
 			a_movie->CreateObject(&obj);
 			if (!obj.IsObject()) {
@@ -572,6 +591,12 @@ namespace Lifecast::Panel::Stage
 		// cannot measure does not guess: it leaves the camera alone.
 		bool Measure(double& a_x1, double& a_x2, const char* a_when)
 		{
+#ifdef LIFECAST_VR
+			// D383: no projection through a flat-screen camera in VR.
+			if (::Lifecast::Core::VrLog::CameraOff("pair framing (projection through the world camera)")) {
+				return false;
+			}
+#endif
 			auto* cam = RE::Main::WorldRootCamera();
 			if (!cam) {
 				spdlog::warn("[stage] pair {}: there is no world camera to ask - the rule does not move anything", a_when);
@@ -820,6 +845,11 @@ namespace Lifecast::Panel::Stage
 		// scrolls is a log nobody reads the solve out of.
 		bool MeasureOne(Look& a_look, const char* a_when, bool a_quiet = false)
 		{
+#ifdef LIFECAST_VR
+			if (::Lifecast::Core::VrLog::CameraOff("one-figure framing (projection through the world camera)")) {
+				return false;
+			}
+#endif
 			auto* cam = RE::Main::WorldRootCamera();
 			if (!cam) {
 				spdlog::warn("[stage] frame {}: there is no world camera to ask - the rule does not move anything",
@@ -1232,10 +1262,15 @@ namespace Lifecast::Panel::Stage
 					offLine = std::acos(std::clamp(-(fx * f.dirX + fy * f.dirY) / fl, -1.0, 1.0)) * 57.29577951308232;
 				}
 			}
+#ifndef LIFECAST_VR
 			if (auto* node = a_menu->GetRuntimeData().camera.cameraRoot.get()) {
 				f.node = true;
 				f.cameraRot = node->local.rotate;
 			}
+#else
+			// D383: the camera node is not read in VR, so there is no tilt.
+			::Lifecast::Core::VrLog::CameraOff("camera node (tilt)");
+#endif
 			f.have = true;
 			if (g_firstDistance == 0.0) {
 				g_firstDistance = f.distance;
@@ -1329,6 +1364,11 @@ namespace Lifecast::Panel::Stage
 
 		bool WriteTilt(RE::RaceSexMenu* a_menu)
 		{
+#ifdef LIFECAST_VR
+			if (::Lifecast::Core::VrLog::CameraOff("camera node (tilt)")) {
+				return false;
+			}
+#endif
 			auto* node = a_menu->GetRuntimeData().camera.cameraRoot.get();
 			if (!node || !g_frame.node) {
 				return false;
@@ -1547,6 +1587,9 @@ namespace Lifecast::Panel::Stage
 				haveAim ? "" : "n/a ", aim);
 		}
 
+		// The same pass with the editor over an NPC (D442), with the NPC view below.
+		void WorkNpc(const Pending& a_p);
+
 		void Work()
 		{
 			const auto startedAt = Clock::now();
@@ -1557,6 +1600,13 @@ namespace Lifecast::Panel::Stage
 				p = g_pending;
 				g_pending = Pending{};
 				g_queued = false;
+			}
+
+			// D389: the stage's moves are built around the player. Over an NPC the
+			// camera goes around the NPC instead, by its own rules (D442).
+			if (Edit::EditedActor::IsNpc()) {
+				WorkNpc(p);
+				return;
 			}
 
 			auto         menu = Menu();
@@ -1757,7 +1807,14 @@ namespace Lifecast::Panel::Stage
 			const bool camera = distanceMoved || liftMoved || panMoved || p.reset;
 			const bool tilt = g_frame.node && (tiltMoved || p.reset);
 
+#ifdef LIFECAST_VR
+			// D386: in VR the turn is applied by Lifecast after each native menu update
+			// (Panel/VrStage.h); the flat write is the fallback when that cannot be set up.
+			const bool bodyOk = !body || VrStage::Turn(cg, g_at.turn,
+			                                  [&] { return SetBody(movie, cg, TurnedBy(g_frame.body, g_at.turn)); });
+#else
 			const bool bodyOk = !body || SetBody(movie, cg, TurnedBy(g_frame.body, g_at.turn));
+#endif
 			const bool cameraOk = !camera || WriteCameraPos(movie, cg);
 			const bool tiltOk = !tilt || WriteTilt(menu.get());
 
@@ -1824,6 +1881,7 @@ namespace Lifecast::Panel::Stage
 					// already written the new target, and that is the number
 					// the page should be showing.
 					arrived = true;
+					LIFECAST_VR_STAGE_ARRIVED(cg, g_at.turn);
 				}
 			}
 
@@ -1970,7 +2028,10 @@ namespace Lifecast::Panel::Stage
 
 		void OnZoom(const json&)
 		{
-			if (g_free) {
+			// The game's zoom (ZoomPC) frames the player. Over an NPC the same
+			// button swaps the NPC view between the face and the whole body (D442).
+			const bool npc = Edit::EditedActor::IsNpc();
+			if (g_free && !npc) {
 				return;
 			}
 			const auto now = Clock::now();
@@ -1978,6 +2039,14 @@ namespace Lifecast::Panel::Stage
 				return;  // a swap takes longer than that, and a loop would show here
 			}
 			g_zoomAt = now;
+			if (npc) {
+				Pending p;
+				p.zoom = 1;
+				p.any = true;
+				p.answer = true;
+				Queue(p);
+				return;
+			}
 			auto menu = Menu();
 			auto* movie = menu ? menu->uiMovie.get() : nullptr;
 			if (!movie) {
@@ -2224,10 +2293,16 @@ namespace Lifecast::Panel::Stage
 			Queue(Asked());
 		}
 
+		// Everybody hidden for standing in the way is shown again (below).
+		void GiveBackHidden(const char* a_why);
+		void LookForThoseInTheWay();
+		bool PlayerHidden();
+
 		void OnMenuClosed()
 		{
 			if (auto* tasks = SKSE::GetTaskInterface()) {
 				tasks->AddUITask([]() {
+					GiveBackHidden("the editor closed");
 					if (g_frame.have) {
 						spdlog::info("[stage] the menu closed - the kept frame is dropped");
 					}
@@ -2405,7 +2480,7 @@ namespace Lifecast::Panel::Stage
 		// A view the page did not send, or sent inside out, is the whole window:
 		// the rule still frames, it just has no way to know that the panel is
 		// covering part of its result. Said out loud, because a camera centring
-		// on the window instead of the stage is exactly the failure this etapa
+		// on the window instead of the stage is exactly the failure this stage
 		// exists to remove, and it must not look like success.
 		const bool usable = std::isfinite(a_frameLeft) && std::isfinite(a_frameRight) && a_frameRight > a_frameLeft;
 		if (!usable && a_on) {
@@ -2416,12 +2491,22 @@ namespace Lifecast::Panel::Stage
 		p.oneLeft = usable ? Clamp(a_frameLeft, 0.0, 1.0) : 0.0;
 		p.oneRight = usable ? Clamp(a_frameRight, 0.0, 1.0) : 1.0;
 		p.any = true;
+		if (a_on && usable) {
+			g_frameMid = (p.oneLeft + p.oneRight) / 2.0;  // E25: where the NPC's head is put
+		}
 		p.answer = true;
 		Queue(p);
 	}
 
 	void Tick()
 	{
+		LookForThoseInTheWay();
+		if (Edit::EditedActor::IsNpc()) {
+			if (g_npcMoving.load(std::memory_order_relaxed)) {
+				Queue(Pending{});
+			}
+			return;
+		}
 		// Two atomics, not one. Moving means there is a slide to step; tracking
 		// means the one-figure rule is on and the subject it aims at may have
 		// drifted since the camera stopped - and a rule that only looks while
@@ -2459,5 +2544,715 @@ namespace Lifecast::Panel::Stage
 #else
 		spdlog::info("[stage] installed");
 #endif
+	}
+
+	// ---- the editor over an NPC (D389, E25) -------------------------------
+	//
+	// E24 aimed once, turning the view by the angle between the line
+	// camera-to-player and the line to the NPC; the RaceSex camera does not
+	// look along the first line (Frame::rightX above, 47 degrees at IM02), so
+	// the turn could land back on the player, and nothing looked again. Here
+	// the camera is POINTED: the world camera's forward (its first column,
+	// measured) is turned onto the NPC's head, put a little to the side so the
+	// head lands in the middle of the character view, and a hold looks every
+	// 100 ms and puts it back if anything moved it. UI thread only.
+	//
+	// D442: the player moves it. Where it stands for a turn, a distance and a
+	// height is Panel/NpcCamera.h; a move sets the view asked for, the tick
+	// slides the pose toward it, and every step writes the camera and what the
+	// hold compares with, so a move asked for is never taken for a camera that
+	// something else moved.
+	namespace
+	{
+		struct NpcView
+		{
+			bool              on{ false };
+			RE::ActorHandle   npc;
+			NpcCamera::Body   body;       // the head and the feet, as last read
+			NpcCamera::View   want;       // what the player asked for
+			NpcCamera::Pose   pose;       // where the slide has got to
+			RE::NiPoint3      at;         // the camera position kept
+			RE::NiPoint3      head;       // where the head was when it was put there
+			RE::NiPoint3      look;       // unit: where the camera must look
+			double            mid{ 0.5 };   // where in the window the head should land
+			double            side{ 1.0 };  // +1 or -1: which way "the head lands right" turns (checked once)
+			bool              checked{ false };
+			std::uint32_t     putBack{ 0 };
+			Clock::time_point aimedAt{};
+			Clock::time_point lastLog{};
+			std::string       gesture;    // what the moves since the last line were, for the log
+			Clock::time_point movedAt{};  // the last of them
+		};
+
+		NpcView             g_npcView;
+
+		constexpr auto kNpcLogEvery = std::chrono::seconds(2);
+		// Quiet for this long after the last move is the end of a gesture.
+		constexpr auto kNpcGestureEnds = std::chrono::milliseconds(400);
+
+		static_assert(NpcCamera::kNearest == kMinDistance);
+#ifndef LIFECAST_TUNING
+		static_assert(NpcCamera::kFarthest == kMaxDistance);
+#endif
+
+		NpcCamera::Vec ToVec(const RE::NiPoint3& a_p)
+		{
+			return { a_p.x, a_p.y, a_p.z };
+		}
+
+		RE::NiPoint3 ToPoint(const NpcCamera::Vec& a_v)
+		{
+			return { static_cast<float>(a_v.x), static_cast<float>(a_v.y), static_cast<float>(a_v.z) };
+		}
+
+		// The picture's height at a distance of one, or 0 when it cannot be read.
+		double PictureHeight()
+		{
+			auto* wc = RE::Main::WorldRootCamera();
+			if (!wc) {
+				return 0.0;
+			}
+			const auto& fr = wc->GetRuntimeData2().viewFrustum;
+			return fr.bOrtho ? 0.0 : std::abs(static_cast<double>(fr.fTop) - fr.fBottom);
+		}
+
+		double Dot(const RE::NiPoint3& a, const RE::NiPoint3& b)
+		{
+			return static_cast<double>(a.x) * b.x + static_cast<double>(a.y) * b.y + static_cast<double>(a.z) * b.z;
+		}
+
+		RE::NiPoint3 Unit(const RE::NiPoint3& a)
+		{
+			const double l = std::sqrt(Dot(a, a));
+			if (l < 1e-6) {
+				return a;
+			}
+			return { static_cast<float>(a.x / l), static_cast<float>(a.y / l), static_cast<float>(a.z / l) };
+		}
+
+		double Dist(const RE::NiPoint3& a, const RE::NiPoint3& b)
+		{
+			const RE::NiPoint3 d(a.x - b.x, a.y - b.y, a.z - b.z);
+			return std::sqrt(Dot(d, d));
+		}
+
+		double AngleDeg(const RE::NiPoint3& a, const RE::NiPoint3& b)
+		{
+			return std::acos(std::clamp(Dot(Unit(a), Unit(b)), -1.0, 1.0)) * 180.0 / kPi;
+		}
+
+		// The head bone, else the reference and a standing height.
+		bool HeadOf(RE::Actor* a_actor, RE::NiPoint3& a_out)
+		{
+			if (!a_actor) {
+				return false;
+			}
+			a_out = a_actor->GetPosition();
+			a_out.z += 120.0f;
+			if (auto* root = a_actor->Get3D(false)) {
+				if (auto* h = root->GetObjectByName("NPC Head [Head]")) {
+					a_out = h->world.translate;
+					return true;
+				}
+			}
+			return false;
+		}
+
+		// Where the world camera looks, unit: its first column (measured, Capture above).
+		bool Forward(RE::NiPoint3& a_out)
+		{
+			auto* wc = RE::Main::WorldRootCamera();
+			if (!wc) {
+				return false;
+			}
+			const auto& r = wc->world.rotate;
+			a_out = Unit(RE::NiPoint3(r.entry[0][0], r.entry[1][0], r.entry[2][0]));
+			return true;
+		}
+
+		// The rotation about the unit axis k by the angle whose sine and cosine are given.
+		RE::NiMatrix3 Rodrigues(const RE::NiPoint3& k, double a_sin, double a_cos)
+		{
+			const double  x = k.x, y = k.y, z = k.z, c1 = 1.0 - a_cos;
+			RE::NiMatrix3 m;
+			m.entry[0][0] = static_cast<float>(a_cos + x * x * c1);
+			m.entry[0][1] = static_cast<float>(x * y * c1 - z * a_sin);
+			m.entry[0][2] = static_cast<float>(x * z * c1 + y * a_sin);
+			m.entry[1][0] = static_cast<float>(y * x * c1 + z * a_sin);
+			m.entry[1][1] = static_cast<float>(a_cos + y * y * c1);
+			m.entry[1][2] = static_cast<float>(y * z * c1 - x * a_sin);
+			m.entry[2][0] = static_cast<float>(z * x * c1 - y * a_sin);
+			m.entry[2][1] = static_cast<float>(z * y * c1 + x * a_sin);
+			m.entry[2][2] = static_cast<float>(a_cos + z * z * c1);
+			return m;
+		}
+
+		RE::NiPoint3 Apply(const RE::NiMatrix3& m, const RE::NiPoint3& v)
+		{
+			return { m.entry[0][0] * v.x + m.entry[0][1] * v.y + m.entry[0][2] * v.z,
+				m.entry[1][0] * v.x + m.entry[1][1] * v.y + m.entry[1][2] * v.z,
+				m.entry[2][0] * v.x + m.entry[2][1] * v.y + m.entry[2][2] * v.z };
+		}
+
+		// The world rotation that takes forward a_f onto a_d: a turn about the
+		// vertical first, then a tilt in the vertical plane they now share - no
+		// roll, so the horizon stays level.
+		RE::NiMatrix3 TurnOnto(const RE::NiPoint3& a_f, const RE::NiPoint3& a_d)
+		{
+			const RE::NiPoint3 up(0.0f, 0.0f, 1.0f);
+			const double       cross = static_cast<double>(a_f.x) * a_d.y - static_cast<double>(a_f.y) * a_d.x;
+			const double       dot = static_cast<double>(a_f.x) * a_d.x + static_cast<double>(a_f.y) * a_d.y;
+			const double       yaw = std::atan2(cross, dot);
+			const RE::NiMatrix3 r1 = Rodrigues(up, std::sin(yaw), std::cos(yaw));
+			const RE::NiPoint3 f1 = Unit(Apply(r1, a_f));
+			const RE::NiPoint3 d = Unit(a_d);
+			const RE::NiPoint3 k(f1.y * d.z - f1.z * d.y, f1.z * d.x - f1.x * d.z, f1.x * d.y - f1.y * d.x);
+			const double       sn = std::sqrt(Dot(k, k));
+			if (sn < 1e-6) {
+				return r1;
+			}
+			return Rodrigues(Unit(k), sn, std::clamp(Dot(f1, d), -1.0, 1.0)) * r1;
+		}
+
+		// Where the camera must look for the head to land at g_npcView.mid of
+		// the window: the line to the head, turned toward the other side by the
+		// angle the frustum gives that place. a_side flips the turn.
+		RE::NiPoint3 LookFor(const RE::NiPoint3& a_at, const RE::NiPoint3& a_head, double a_mid, double a_side, double& a_offDeg)
+		{
+			RE::NiPoint3 d = Unit(RE::NiPoint3(a_head.x - a_at.x, a_head.y - a_at.y, a_head.z - a_at.z));
+			a_offDeg = 0.0;
+			auto* wc = RE::Main::WorldRootCamera();
+			if (!wc) {
+				return d;
+			}
+			const auto& fr = wc->GetRuntimeData2().viewFrustum;
+			if (fr.bOrtho || !(fr.fRight > fr.fLeft)) {
+				return d;
+			}
+			// The frustum is given at a distance of one: x of the window is
+			// (tan(angle right of forward) - left) / (right - left).
+			const double tanA = fr.fLeft + a_mid * (fr.fRight - fr.fLeft);
+			const double a = std::atan(tanA) * a_side;
+			a_offDeg = a * 180.0 / kPi;
+			const RE::NiMatrix3 r = Rodrigues(RE::NiPoint3(0.0f, 0.0f, 1.0f), std::sin(a), std::cos(a));
+			return Unit(Apply(r, d));
+		}
+
+		// Puts the camera at g_npcView.at looking along g_npcView.look. The
+		// position through RaceMenu's own call, the turn on the camera node,
+		// as the tilt does. Returns what was done, for the log.
+		std::string Point(RE::RaceSexMenu* a_menu, RE::GFxMovieView* a_movie, RE::GFxValue& a_cg)
+		{
+			const bool   moved = SetCameraPos(a_movie, a_cg, g_npcView.at);
+			bool         turned = false;
+			double       before = -1.0;
+			double       after = -1.0;
+			RE::NiPoint3 f;
+#ifndef LIFECAST_VR
+			if (auto* node = a_menu->GetRuntimeData().camera.cameraRoot.get(); node && Forward(f)) {
+				before = AngleDeg(f, g_npcView.look);
+				const RE::NiMatrix3 world = TurnOnto(f, g_npcView.look);
+				if (auto* parent = node->parent) {
+					const RE::NiMatrix3 p = parent->world.rotate;
+					node->local.rotate = p.Transpose() * (world * (p * node->local.rotate));
+				} else {
+					node->local.rotate = world * node->local.rotate;
+				}
+				RE::NiUpdateData data{};
+				node->Update(data);
+				turned = true;
+				if (Forward(f)) {
+					after = AngleDeg(f, g_npcView.look);
+				}
+			}
+#endif
+			return fmt::format("position written {}, turned {} ({:.1f} deg off before, {:.1f} after)", moved, turned, before, after);
+		}
+
+		// One look at the view, for the log: what the camera is doing now.
+		std::string Describe(RE::GFxValue& a_cg)
+		{
+			RE::NiPoint3 cam;
+			const bool   haveCam = GetPoint(a_cg, "GetRaceSexCameraPos", cam);
+			auto         npcPtr = g_npcView.npc.get();
+			RE::NiPoint3 npcHead;
+			const bool   npcBone = HeadOf(npcPtr.get(), npcHead);
+			RE::NiPoint3 playerHead;
+			const bool   playerBone = HeadOf(RE::PlayerCharacter::GetSingleton(), playerHead);
+			RE::NiPoint3 f;
+			const bool   haveF = Forward(f);
+			double       x = -1.0, y = -1.0, depth = -1.0;
+			double       px = -1.0, py = -1.0, pdepth = -1.0;
+			auto*        wc = RE::Main::WorldRootCamera();
+			const bool   lands = npcPtr && ScreenX(wc, npcHead, x, y, depth);
+			const bool   playerLands = ScreenX(wc, playerHead, px, py, pdepth);
+			const RE::NiPoint3 toHead(npcHead.x - cam.x, npcHead.y - cam.y, npcHead.z - cam.z);
+			return fmt::format("camera {} target {} - {:.1f} from the NPC's head ({}), {:.1f} from the player's ({}); looks {} off the NPC's "
+							   "head; the NPC's head lands at x {:.3f} y {:.3f} depth {:.4f}{}, the player's at x {:.3f} y {:.3f} depth {:.4f}; "
+							   "mid {:.3f} side {:+.0f}; player {}; put back {}",
+				haveCam ? P(cam) : std::string("unread"), P(g_npcView.at), haveCam ? Dist(cam, npcHead) : -1.0,
+				npcBone ? "bone" : "reference", haveCam ? Dist(cam, playerHead) : -1.0, playerBone ? "bone" : "reference",
+				haveF && haveCam ? fmt::format("{:.1f} deg", AngleDeg(f, toHead)) : std::string("(unread)"), x, y, depth,
+				lands ? "" : " (not projected)", px, py, pdepth, g_npcView.mid, g_npcView.side,
+				PlayerHidden() ? "hidden" : "shown", g_npcView.putBack);
+		}
+
+		// ---- who stands in the way (D445) ---------------------------------------
+
+		// Guarded: the looks are UI tasks, and a load gives everybody back on its
+		// own.
+		std::mutex                                g_hiddenLock;
+		HiddenOnes<RE::NiPointer<RE::NiAVObject>> g_hidden;
+		std::atomic<std::int64_t>                 g_lookedAt{ 0 };
+		std::atomic<bool>                         g_lookQueued{ false };
+		constexpr std::int64_t                    kLookEveryMs = 100;
+
+		bool Culled(const RE::NiPointer<RE::NiAVObject>& a_root) { return a_root && a_root->GetAppCulled(); }
+		void Cull(const RE::NiPointer<RE::NiAVObject>& a_root, bool a_hide)
+		{
+			if (a_root) {
+				a_root->SetAppCulled(a_hide);
+			}
+		}
+
+		bool PlayerHidden()
+		{
+			auto*            player = RE::PlayerCharacter::GetSingleton();
+			std::scoped_lock lock(g_hiddenLock);
+			return player && g_hidden.Has(player->GetFormID());
+		}
+
+		// Everybody near, the player too when it is somebody else who is edited,
+		// but for the one edited and the second figure of the comparison: hidden
+		// while between the camera and what it looks at, shown again after. Not
+		// in VR, where the player's own head is the camera.
+		void HideWhoIsInTheWay([[maybe_unused]] const NpcCamera::Vec& a_camera, [[maybe_unused]] const NpcCamera::Vec& a_target)
+		{
+#ifndef LIFECAST_VR
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* edited = Edit::EditedActor::Get();
+			auto* lists = RE::ProcessLists::GetSingleton();
+			if (!player || !edited || !lists) {
+				return;
+			}
+			using Bodies = HiddenOnes<RE::NiPointer<RE::NiAVObject>>;
+			std::vector<Bodies::Body> bodies;
+			std::vector<RE::ActorPtr> actors;
+			const auto add = [&](RE::Actor* a_actor) {
+				if (!a_actor || a_actor == edited || Edit::Compare::IsFigure(a_actor)) {
+					return;
+				}
+				auto* root = a_actor == player ? player->Get3D(false) : a_actor->Get3D();
+				if (root) {
+					bodies.push_back({ a_actor->GetFormID(), RE::NiPointer<RE::NiAVObject>(root) });
+					actors.emplace_back(a_actor);
+				}
+			};
+			add(player);
+			for (auto& handle : lists->highActorHandles) {
+				auto actor = handle.get();
+				if (actor && actor.get() != player) {
+					add(actor.get());
+				}
+			}
+			const auto find = [&](std::uint32_t a_id) -> RE::Actor* {
+				for (const auto& a : actors) {
+					if (a->GetFormID() == a_id) {
+						return a.get();
+					}
+				}
+				return nullptr;
+			};
+			std::scoped_lock lock(g_hiddenLock);
+			const auto changes = g_hidden.Look(bodies,
+				[&](const Bodies::Body& a_body, bool a_hidden) {
+					auto*        actor = find(a_body.id);
+					RE::NiPoint3 head;
+					if (!actor) {
+						return false;
+					}
+					HeadOf(actor, head);
+					return NpcCamera::InTheWay(a_camera, a_target, ToVec(actor->GetPosition()), ToVec(head), a_hidden);
+				},
+				&Culled, &Cull);
+			for (const auto& c : changes) {
+				auto*       actor = find(c.id);
+				const char* name = actor ? actor->GetDisplayFullName() : nullptr;
+				spdlog::info("[stage] in the way: {:08X} \"{}\"{} {} - {} hidden now", c.id, name ? name : "", actor == player ? " (the player)" : "",
+					c.what == Hiding::kHidden  ? "stands between the camera and the character: hidden" :
+					c.what == Hiding::kShown   ? "is out of the way: shown again" :
+					c.what == Hiding::kRebuilt ? "had its 3D made again: the new one is not hidden" :
+												 "is not near any more: shown again",
+					g_hidden.Count());
+			}
+#endif
+		}
+
+		void GiveBackHidden(const char* a_why)
+		{
+#ifndef LIFECAST_VR
+			std::scoped_lock lock(g_hiddenLock);
+			const auto       r = g_hidden.GiveBack(&Culled, &Cull);
+			if (r.left) {
+				spdlog::warn("[stage] in the way ({}): {} shown again, {} left hidden", a_why, r.given, r.left);
+			} else {
+				spdlog::info("[stage] in the way ({}): {} shown again, 0 left hidden", a_why, r.given);
+			}
+#else
+			(void)a_why;
+#endif
+		}
+
+		// At most every 100 ms while the editor is open, moving or not: people
+		// walk in front of a camera that stands still.
+		void LookForThoseInTheWay()
+		{
+#ifndef LIFECAST_VR
+			const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+			if (now - g_lookedAt.load(std::memory_order_relaxed) < kLookEveryMs || !Edit::Session::MenuOpen()) {
+				return;
+			}
+			auto* tasks = SKSE::GetTaskInterface();
+			if (!tasks || g_lookQueued.exchange(true)) {
+				return;
+			}
+			g_lookedAt.store(now, std::memory_order_relaxed);
+			tasks->AddUITask([]() {
+				g_lookQueued.store(false);
+				if (!Edit::Session::MenuOpen()) {
+					return;  // closed since: everybody was given back
+				}
+				if (Edit::EditedActor::IsNpc()) {
+					if (g_npcView.on) {
+						HideWhoIsInTheWay(NpcCamera::Camera(g_npcView.body, g_npcView.pose), NpcCamera::Target(g_npcView.body, g_npcView.pose));
+					}
+					return;
+				}
+				auto*        camera = RE::Main::WorldRootCamera();
+				auto*        edited = Edit::EditedActor::Get();
+				RE::NiPoint3 head;
+				if (camera && edited) {
+					HeadOf(edited, head);
+					HideWhoIsInTheWay(ToVec(camera->world.translate), ToVec(head));
+				}
+			});
+#endif
+		}
+
+		// Works out, from the pose the slide has got to, where the camera stands
+		// and where it looks. Nothing is written to the game but the visibility
+		// of who stands in the way; Point writes the camera.
+		double PlaceNpc()
+		{
+			auto&      v = g_npcView;
+			const auto camera = NpcCamera::Camera(v.body, v.pose);
+			const auto target = NpcCamera::Target(v.body, v.pose);
+			double     off = 0.0;
+			v.at = ToPoint(camera);
+			v.look = LookFor(v.at, ToPoint(target), v.mid, v.side, off);
+			HideWhoIsInTheWay(camera, target);
+			return off;
+		}
+
+		// The player sees the view they asked for, not where the slide is.
+		json NpcState()
+		{
+			const auto& v = g_npcView;
+			if (!v.on) {
+				return { { "ready", false }, { "npc", true }, { "why", "the camera is not on the character yet" } };
+			}
+			const auto to = NpcCamera::Resolve(v.body, v.want);
+			return { { "ready", true }, { "npc", true }, { "free", true }, { "forced", false }, { "lock", true },
+				{ "tilt", false }, { "turn", to.turn }, { "distance", to.distance }, { "lift", to.height }, { "pan", 0.0 },
+				{ "tiltDeg", 0.0 },
+				{ "limits", { { "minDistance", NpcCamera::kNearest }, { "maxDistance", NpcCamera::kFarthest },
+								{ "liftMin", NpcCamera::HeightMin(v.body) }, { "liftMax", NpcCamera::HeightMax(v.body) },
+								{ "panMin", 0.0 }, { "panMax", 0.0 }, { "tiltMax", 0.0 } } } };
+		}
+
+		void NoteGesture(const char* a_what)
+		{
+			auto& g = g_npcView.gesture;
+			if (g.find(a_what) == std::string::npos) {
+				g += g.empty() ? "" : " + ";
+				g += a_what;
+			}
+			g_npcView.movedAt = Clock::now();
+		}
+
+		std::string SayPose(const NpcCamera::Pose& a_pose)
+		{
+			return fmt::format("turn {:.1f} deg, distance {:.2f}, height {:.2f}", a_pose.turn, a_pose.distance, a_pose.height);
+		}
+
+		void WorkNpc(const Pending& a_p)
+		{
+			auto& v = g_npcView;
+			if (!v.on) {
+				g_npcMoving.store(false, std::memory_order_relaxed);
+				if (a_p.answer) {
+					Answer(NpcState());
+				}
+				return;
+			}
+
+			// What was asked. The pan, the tilt, the free camera and the lock are
+			// the player's view's, and are not offered here.
+			if (a_p.reset) {
+				v.want = NpcCamera::View{};
+				NoteGesture("back to the start");
+			}
+			if (a_p.turn != 0.0) {
+				NpcCamera::Turn(v.want, a_p.turn);
+				NoteGesture("turn");
+			}
+			if (a_p.distance != 0.0) {
+				NpcCamera::Distance(v.want, a_p.distance);
+				NoteGesture("distance");
+			}
+			if (a_p.lift != 0.0) {
+				NpcCamera::Height(v.body, v.want, a_p.lift);
+				NoteGesture("height");
+			}
+			if (a_p.zoom % 2 != 0) {
+				NpcCamera::Swap(v.body, v.want);
+				NoteGesture("face <-> body");
+			}
+
+			// The slide, one step. It waits for the one look at the opening view
+			// (HoldNpc), which is what tells which way the head's place turns.
+			const auto to = NpcCamera::Resolve(v.body, v.want);
+			const auto there = [&] {
+				return v.pose.turn == to.turn && v.pose.distance == to.distance && v.pose.height == to.height;
+			};
+			if (v.checked && !there()) {
+				auto         menu = Menu();
+				auto*        movie = menu ? menu->uiMovie.get() : nullptr;
+				RE::GFxValue cg;
+				if (!movie || !CharGen(movie, cg)) {
+					g_npcMoving.store(false, std::memory_order_relaxed);
+					return;
+				}
+				(void)StepAngle(v.pose.turn, to.turn, kSnapDegrees);
+				(void)Step(v.pose.distance, to.distance, kSnapUnits);
+				(void)Step(v.pose.height, to.height, kSnapUnits);
+				(void)PlaceNpc();
+				(void)Point(menu.get(), movie, cg);
+			}
+			g_npcMoving.store(!there(), std::memory_order_relaxed);
+			if (a_p.answer) {
+				Answer(NpcState());
+			}
+		}
+
+		// The character as it stands now. The angle is the opening's: the view
+		// goes around the NPC from where the editor found it.
+		void ReadNpcBody(RE::Actor* a_npc, const RE::NiPoint3& a_head)
+		{
+			auto& b = g_npcView.body;
+			b.head = ToVec(a_head);
+			b.feet = ToVec(a_npc->GetPosition());
+			b.whole = NpcCamera::WholeDistance(b.head, b.feet, PictureHeight());
+		}
+	}
+
+	void AimAtNpc(RE::Actor* a_npc)
+	{
+		if (!a_npc) {
+			return;
+		}
+		auto* tasks = SKSE::GetTaskInterface();
+		if (!tasks) {
+			return;
+		}
+		tasks->AddUITask([handle = a_npc->GetHandle()]() {
+			auto npcPtr = handle.get();
+			auto* npc = npcPtr.get();
+			auto  menu = Menu();
+			auto* movie = menu ? menu->uiMovie.get() : nullptr;
+			RE::GFxValue cg;
+			if (!npc || !movie || !CharGen(movie, cg)) {
+				spdlog::warn("[stage] npc aim: no NPC, menu or CharGen object - the camera stays on the player");
+				return;
+			}
+			RE::NiPoint3 cam;
+			RE::NiPoint3 player;
+			if (!GetPoint(cg, "GetRaceSexCameraPos", cam) || !GetPoint(cg, "GetPlayerPosition", player)) {
+				spdlog::warn("[stage] npc aim: RaceMenu did not report the camera or the player");
+				return;
+			}
+			RE::NiPoint3 head;
+			const bool   bone = HeadOf(npc, head);
+			// In front of the face, along where the NPC looks (angle z: 0 is +y,
+			// turning toward +x).
+			const double a = npc->GetAngleZ();
+			g_npcView = NpcView{};
+			g_npcView.on = true;
+			g_npcView.npc = handle;
+			g_npcView.head = head;
+			g_npcView.body.yaw = a;
+			ReadNpcBody(npc, head);
+			const double frameMid = g_frameMid.load();
+			g_npcView.mid = frameMid >= 0.0 ? frameMid : 0.5;
+			const double      off = PlaceNpc();
+			const std::string did = Point(menu.get(), movie, cg);
+			g_npcView.aimedAt = Clock::now();
+			g_npcView.lastLog = g_npcView.aimedAt;
+			spdlog::info("[stage] npc aim: {:08X} head {} from {} angle {:.3f} - camera {} looking {:.1f} deg beside the head so it lands "
+						 "at {:.3f} of the window ({}); {} (menu camera was {}, player {})",
+				npc->GetFormID(), P(head), bone ? "the head bone" : "the reference", a, P(g_npcView.at), off, g_npcView.mid,
+				frameMid >= 0.0 ? "the character view's middle" : "no character view known: the window's middle", did, P(cam),
+				P(player));
+			spdlog::info("[stage] npc view (open): {}", Describe(cg));
+			spdlog::info("[stage] npc camera (opening): {}; the feet are {:.2f} below the head, the picture is {:.3f} high at a "
+						 "distance of one, the whole body fits from {:.2f}",
+				SayPose(g_npcView.pose), -NpcCamera::HeightMin(g_npcView.body), PictureHeight(), g_npcView.body.whole);
+			// The page's camera bar appears with this.
+			Answer(NpcState());
+		});
+	}
+
+	void HoldNpc()
+	{
+		auto* tasks = SKSE::GetTaskInterface();
+		if (!tasks) {
+			return;
+		}
+		tasks->AddUITask([]() {
+			if (!g_npcView.on) {
+				return;
+			}
+			auto  menu = Menu();
+			auto* movie = menu ? menu->uiMovie.get() : nullptr;
+			RE::GFxValue cg;
+			if (!movie || !CharGen(movie, cg)) {
+				return;
+			}
+			RE::NiPoint3 cam;
+			RE::NiPoint3 f;
+			const bool   haveCam = GetPoint(cg, "GetRaceSexCameraPos", cam);
+			const bool   haveF = Forward(f);
+			const auto   now = Clock::now();
+
+			// D442: while the slide runs it writes the camera every tick, and the
+			// hold has nothing to put back. A move asked for before the check
+			// below has not started: the slide waits for it.
+			const bool sliding = g_npcView.checked && g_npcMoving.load(std::memory_order_relaxed);
+			if (!g_npcView.gesture.empty() && !sliding && now - g_npcView.movedAt > kNpcGestureEnds) {
+				spdlog::info("[stage] npc camera ({}): {}; camera {}, target {}, the engine has it {}; player {}", g_npcView.gesture,
+					SayPose(g_npcView.pose), P(g_npcView.at), P(ToPoint(NpcCamera::Target(g_npcView.body, g_npcView.pose))),
+					haveCam ? P(cam) : std::string("unread"), PlayerHidden() ? "hidden" : "shown");
+				g_npcView.gesture.clear();
+			}
+			if (sliding) {
+				return;
+			}
+
+			const bool   off = haveCam && Dist(cam, g_npcView.at) > 1.0;
+			const double turn = haveF ? AngleDeg(f, g_npcView.look) : 0.0;
+			if (off || turn > 1.5) {
+				++g_npcView.putBack;
+				const std::string before = Describe(cg);
+				const std::string did = Point(menu.get(), movie, cg);
+				if (g_npcView.putBack <= 10 || g_npcView.putBack % 50 == 0) {
+					spdlog::warn("[stage] npc view (moved off the NPC, #{}): the camera was {} ({:.1f} from where it was put), looking "
+								 "{:.1f} deg off - put back: {}. Before: {}",
+						g_npcView.putBack, haveCam ? P(cam) : std::string("unread"), haveCam ? Dist(cam, g_npcView.at) : -1.0, turn, did,
+						before);
+				}
+			}
+			// Once, and only with the camera standing where it was put: does the
+			// head land where it was asked, or on the mirror side (the frustum's
+			// left and right read the other way round)? Measured, then kept. The
+			// menu goes on moving its own camera for most of a second after the
+			// aim, and a look taken then reads a camera that is elsewhere and
+			// flips the side for nothing (E34).
+			if (!g_npcView.checked) {
+				const auto since = now - g_npcView.aimedAt;
+				const bool still = haveCam && haveF && !off && turn <= 1.5 && since > std::chrono::milliseconds(150);
+				auto         npcPtr = g_npcView.npc.get();
+				RE::NiPoint3 head;
+				double       x = 0.0, y = 0.0, depth = 0.0;
+				if (still && npcPtr && HeadOf(npcPtr.get(), head) && ScreenX(RE::Main::WorldRootCamera(), head, x, y, depth)) {
+					g_npcView.checked = true;
+					const double want = g_npcView.mid;
+					const bool   mirrored = std::abs(want - 0.5) > 0.05 && std::abs(x - (1.0 - want)) < std::abs(x - want);
+					spdlog::info("[stage] npc view (check): the NPC's head landed at x {:.3f} y {:.3f}, asked {:.3f}, {} ms after the aim - {}",
+						x, y, want, std::chrono::duration_cast<std::chrono::milliseconds>(since).count(),
+						mirrored ? "the MIRROR side: the turn is flipped and the camera pointed again" : "kept");
+					if (mirrored) {
+						g_npcView.side = -g_npcView.side;
+						(void)PlaceNpc();
+						spdlog::info("[stage] npc view (check): pointed again - {}", Point(menu.get(), movie, cg));
+						return;
+					}
+				} else if (since > std::chrono::seconds(3)) {
+					// The player's moves wait for the check (WorkNpc): not for ever.
+					g_npcView.checked = true;
+					spdlog::warn("[stage] npc view (check): the camera did not stand still in 3 s - not measured, the side is kept");
+				}
+			}
+			if (now - g_npcView.lastLog >= kNpcLogEvery) {
+				g_npcView.lastLog = now;
+				spdlog::info("[stage] npc view: {}; {}", SayPose(g_npcView.pose), Describe(cg));
+			}
+		});
+	}
+
+	void FollowNpc()
+	{
+		auto* tasks = SKSE::GetTaskInterface();
+		if (!tasks) {
+			return;
+		}
+		tasks->AddUITask([]() {
+			if (!g_npcView.on) {
+				return;
+			}
+			auto         npc = g_npcView.npc.get();
+			RE::NiPoint3 head;
+			if (!HeadOf(npc.get(), head) || Dist(head, g_npcView.head) < 0.05) {
+				return;
+			}
+			auto         menu = Menu();
+			auto*        movie = menu ? menu->uiMovie.get() : nullptr;
+			RE::GFxValue cg;
+			if (!movie || !CharGen(movie, cg)) {
+				return;
+			}
+			// The view stays: the camera goes with the body, and what was asked
+			// for is worked out again on the new one (a taller body, D442).
+			g_npcView.head = head;
+			ReadNpcBody(npc.get(), head);
+			(void)PlaceNpc();
+			(void)Point(menu.get(), movie, cg);
+			const auto to = NpcCamera::Resolve(g_npcView.body, g_npcView.want);
+			if (to.height != g_npcView.pose.height) {
+				g_npcMoving.store(true, std::memory_order_relaxed);
+			}
+		});
+	}
+
+	void GameLoading()
+	{
+		GiveBackHidden("a game is loading");
+	}
+
+	void ReleaseNpc(const char* a_why)
+	{
+		auto* tasks = SKSE::GetTaskInterface();
+		if (!tasks) {
+			return;
+		}
+		const std::string why = a_why ? a_why : "";
+		tasks->AddUITask([why]() {
+			if (!g_npcView.on) {
+				return;
+			}
+			GiveBackHidden("the NPC was let go of");
+			spdlog::info("[stage] npc view released ({}): put back {} times", why, g_npcView.putBack);
+			g_npcView = NpcView{};
+			g_npcMoving.store(false, std::memory_order_relaxed);
+		});
 	}
 }

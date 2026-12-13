@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Edit/Overlays.h"
+#include "Edit/EditedActor.h"
 
 #include "Core/ListSig.h"
 #include "Core/RaceMenuSync.h"
@@ -128,9 +129,9 @@ namespace Lifecast::Edit::Overlays
 		// The same first-base cast Core/SkeeLink and Edit/BodyScales make, for
 		// the same reason: TESObjectREFR is Actor's first base, at offset 0,
 		// so only the type changes.
-		Skee::TESObjectREFR* SkeeRef(RE::PlayerCharacter* a_player)
+		Skee::TESObjectREFR* SkeeRef(RE::Actor* a_actor)
 		{
-			return reinterpret_cast<Skee::TESObjectREFR*>(static_cast<RE::TESObjectREFR*>(a_player));
+			return reinterpret_cast<Skee::TESObjectREFR*>(static_cast<RE::TESObjectREFR*>(a_actor));
 		}
 
 		// SKEE's NiAVObject is its own forward declaration of the engine's,
@@ -142,9 +143,9 @@ namespace Lifecast::Edit::Overlays
 			return reinterpret_cast<Skee::NiAVObject*>(a_node);
 		}
 
-		bool IsFemale(RE::PlayerCharacter* a_player)
+		bool IsFemale(RE::Actor* a_actor)
 		{
-			auto* npc = a_player->GetActorBase();
+			auto* npc = a_actor->GetActorBase();
 			return npc && npc->GetSex() == RE::SEX::kFemale;
 		}
 
@@ -238,17 +239,17 @@ namespace Lifecast::Edit::Overlays
 		// Whether the character actually carries this layer's node. When it
 		// does, the node itself is what the player is looking at and is read
 		// first; RaceMenu's own script makes the same distinction.
-		bool HasNode(RE::PlayerCharacter* a_player, const std::string& a_node)
+		bool HasNode(RE::Actor* a_actor, const std::string& a_node)
 		{
-			auto* root = a_player->Get3D(false);
+			auto* root = a_actor->Get3D(false);
 			return root && root->GetObjectByName(RE::BSFixedString(a_node)) != nullptr;
 		}
 
-		bool ReadKey(RE::PlayerCharacter* a_player, const std::string& a_node, bool a_onNode, bool a_female,
+		bool ReadKey(RE::Actor* a_actor, const std::string& a_node, bool a_onNode, bool a_female,
 			Skee::skee_u16 a_key, Skee::skee_u8 a_index, Reader& a_out)
 		{
 			auto* iface = Override();
-			auto* ref = SkeeRef(a_player);
+			auto* ref = SkeeRef(a_actor);
 			if (!iface) {
 				return false;
 			}
@@ -402,30 +403,36 @@ namespace Lifecast::Edit::Overlays
 			float         glowAlpha = 0.0F;
 		};
 
-		Layer ReadLayer(RE::PlayerCharacter* a_player, const std::string& a_node, bool a_female)
+		// a_storedFirst asks for what RaceMenu keeps of the layer before what the
+		// node shows: the node can be behind the record, never ahead of it.
+		Layer ReadLayer(RE::Actor* a_actor, const std::string& a_node, bool a_female, bool a_storedFirst = false)
 		{
 			Layer      out;
-			const bool onNode = HasNode(a_player, a_node);
+			const bool onNode = HasNode(a_actor, a_node);
+			const auto read = [&](Skee::skee_u16 a_key, Skee::skee_u8 a_index, Reader& a_out) {
+				return (a_storedFirst && onNode && ReadKey(a_actor, a_node, false, a_female, a_key, a_index, a_out)) ||
+				       ReadKey(a_actor, a_node, onNode, a_female, a_key, a_index, a_out);
+			};
 
 			Reader texture;
-			if (ReadKey(a_player, a_node, onNode, a_female, kTexture, kFirstTexture, texture)) {
+			if (read(kTexture, kFirstTexture, texture)) {
 				out.texture = texture.asString;
 			}
 			Reader color;
-			if (ReadKey(a_player, a_node, onNode, a_female, kTintColor, kNoIndex, color)) {
+			if (read(kTintColor, kNoIndex, color)) {
 				out.color = static_cast<std::uint32_t>(color.asInt) & 0xFFFFFF;
 			}
 			Reader alpha;
-			if (ReadKey(a_player, a_node, onNode, a_female, kAlpha, kNoIndex, alpha) &&
+			if (read(kAlpha, kNoIndex, alpha) &&
 				std::isfinite(alpha.asFloat)) {
 				out.alpha = std::clamp(alpha.asFloat, 0.0F, 1.0F);
 			}
 			Reader glow;
-			if (ReadKey(a_player, a_node, onNode, a_female, kGlowColor, kNoIndex, glow)) {
+			if (read(kGlowColor, kNoIndex, glow)) {
 				out.glow = static_cast<std::uint32_t>(glow.asInt) & 0xFFFFFF;
 			}
 			Reader multiple;
-			if (ReadKey(a_player, a_node, onNode, a_female, kGlowMultiple, kNoIndex, multiple) &&
+			if (read(kGlowMultiple, kNoIndex, multiple) &&
 				std::isfinite(multiple.asFloat)) {
 				// RaceMenu stores the strength as the alpha byte over ten;
 				// the page is given the byte back, as a fraction.
@@ -452,7 +459,7 @@ namespace Lifecast::Edit::Overlays
 
 		void PushOverlays(const char* a_why)
 		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			if (!player || !Overlay() || !Override() || !player->Get3D(false)) {
 				spdlog::info("[overlays] {}: no player skeleton or no SKEE - sending not ready", a_why);
 				Panel::Bridge::Send("overlays", { { "ready", false }, { "areas", nlohmann::json::array() } });
@@ -517,10 +524,18 @@ namespace Lifecast::Edit::Overlays
 			Panel::Bridge::Send("overlays", { { "ready", true }, { "areas", std::move(areas) } });
 		}
 
-		void Write(RE::PlayerCharacter* a_player, const std::string& a_node, bool a_female, Skee::skee_u16 a_key,
-			Skee::skee_u8 a_index, Skee::IOverrideInterface::SetVariant& a_value)
+		// An NPC's value also goes to the node here, by name, the way the node
+		// is read. RaceMenu's ApplyNodeOverrides walks the children from the
+		// root instead, and on an NPC what it wrote did not show on the overlay,
+		// though the record held it and the node was there by name. The player
+		// goes through Apply below.
+		void Write(RE::Actor* a_actor, const std::string& a_node, bool a_female, Skee::skee_u16 a_key,
+			Skee::skee_u8 a_index, Skee::IOverrideInterface::SetVariant& a_value, bool a_immediate)
 		{
-			Override()->AddNodeOverride(SkeeRef(a_player), a_female, a_node.c_str(), a_key, a_index, a_value);
+			Override()->AddNodeOverride(SkeeRef(a_actor), a_female, a_node.c_str(), a_key, a_index, a_value);
+			if (EditedActor::IsNpc()) {
+				Override()->SetNodeProperty(SkeeRef(a_actor), false, a_node.c_str(), a_key, a_index, a_value, a_immediate);
+			}
 		}
 
 		// Clearing before a texture is written is RaceMenu's own order, and it
@@ -528,26 +543,26 @@ namespace Lifecast::Edit::Overlays
 		// the previous paint left them, and the new diffuse would be worn over
 		// them. Head overlays are cleared through a different call - the face
 		// is a head part, not an armour addon.
-		void ClearOverlay(RE::PlayerCharacter* a_player, const Area& a_area, const std::string& a_node)
+		void ClearOverlay(RE::Actor* a_actor, const Area& a_area, const std::string& a_node)
 		{
 			auto* iface = Overlay();
 			if (!iface) {
 				return;
 			}
 			if (a_area.armorMask != 0) {
-				iface->RevertOverlay(SkeeRef(a_player), a_node.c_str(), a_area.armorMask, a_area.armorMask, false);
+				iface->RevertOverlay(SkeeRef(a_actor), a_node.c_str(), a_area.armorMask, a_area.armorMask, false);
 			} else {
 				// 1 is the face part, 4 the face tint shader - the pair
 				// RaceMenu passes for a face overlay.
-				iface->RevertHeadOverlay(SkeeRef(a_player), a_node.c_str(), 1, 4, false);
+				iface->RevertHeadOverlay(SkeeRef(a_actor), a_node.c_str(), 1, 4, false);
 			}
 		}
 
-		void Apply(RE::PlayerCharacter* a_player, bool a_immediate)
+		void Apply(RE::Actor* a_actor, bool a_immediate)
 		{
-			auto* root = a_player->Get3D(false);
+			auto* root = a_actor->Get3D(false);
 			if (root) {
-				Override()->ApplyNodeOverrides(SkeeRef(a_player), SkeeNode(root), a_immediate);
+				Override()->ApplyNodeOverrides(SkeeRef(a_actor), SkeeNode(root), a_immediate);
 			}
 		}
 
@@ -573,7 +588,7 @@ namespace Lifecast::Edit::Overlays
 				spdlog::warn("[overlays] overlay-set for unknown area \"{}\" - ignored", key);
 				return;
 			}
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			if (!player || !Overlay() || !Override()) {
 				spdlog::warn("[overlays] overlay-set {}: no player or no SKEE - ignored", key);
 				return;
@@ -633,12 +648,22 @@ namespace Lifecast::Edit::Overlays
 
 			const bool  female = IsFemale(player);
 			const auto  node = NodeName(*area, static_cast<std::uint32_t>(index));
-			const Layer before = ReadLayer(player, node, female);
+			// RaceMenu gives the player's body its overlay nodes; a character
+			// gets them when the first one is painted. Before the layer is
+			// read: what this message does not carry is kept from the node.
+			if (EditedActor::IsNpc() && !Overlay()->HasOverlays(SkeeRef(player))) {
+				Overlay()->AddOverlays(SkeeRef(player), true);
+				spdlog::info("[overlays] overlay nodes added to {}", EditedActor::Who(player));
+			}
+			// What this message does not carry stays as it was; on an NPC that is
+			// RaceMenu's record of the layer, before what its node shows.
+			const Layer before = ReadLayer(player, node, female, EditedActor::IsNpc());
+			const bool  final = a_data.contains("final") && a_data["final"].is_boolean() && a_data["final"].get<bool>();
 
 			if (hasTexture) {
 				ClearOverlay(player, *area, node);
 				StringValue value(texture.empty() ? kNoTexture : texture);
-				Write(player, node, female, kTexture, kFirstTexture, value);
+				Write(player, node, female, kTexture, kFirstTexture, value, final);
 			}
 			if (hasColor || hasAlpha) {
 				// The packed int and the float are one value written twice,
@@ -649,8 +674,8 @@ namespace Lifecast::Edit::Overlays
 				const auto  packed = (static_cast<std::uint32_t>(std::lround(a * 255.0F)) << 24) | rgb;
 				IntValue    packedValue(static_cast<Skee::skee_i32>(packed));
 				FloatValue  alphaValue(a);
-				Write(player, node, female, kTintColor, kNoIndex, packedValue);
-				Write(player, node, female, kAlpha, kNoIndex, alphaValue);
+				Write(player, node, female, kTintColor, kNoIndex, packedValue, final);
+				Write(player, node, female, kAlpha, kNoIndex, alphaValue, final);
 			}
 			if (hasGlow || hasGlowAlpha) {
 				const auto  rgb = hasGlow ? glow : before.glow;
@@ -658,23 +683,28 @@ namespace Lifecast::Edit::Overlays
 				const auto  byte = static_cast<std::uint32_t>(std::lround(a * 255.0F));
 				IntValue    packedValue(static_cast<Skee::skee_i32>((byte << 24) | rgb));
 				FloatValue  multipleValue(static_cast<float>(byte) / 10.0F);
-				Write(player, node, female, kGlowColor, kNoIndex, packedValue);
-				Write(player, node, female, kGlowMultiple, kNoIndex, multipleValue);
+				Write(player, node, female, kGlowColor, kNoIndex, packedValue, final);
+				Write(player, node, female, kGlowMultiple, kNoIndex, multipleValue, final);
 			}
 
-			const bool final = a_data.contains("final") && a_data["final"].is_boolean() && a_data["final"].get<bool>();
-			Apply(player, final);
+			if (!EditedActor::IsNpc()) {
+				Apply(player, final);
+			}
 			++g_sets;
 
 			if (final) {
 				// RaceMenu layers its own paints over the tint, and re-applies
 				// them when told the shaders are stale - which is what its own
 				// script sends after a change of this kind.
-				Core::RaceMenuSync::ShadersInvalidated();
+				// Those paints are the player's, so a character needs none of it.
+				if (!EditedActor::IsNpc()) {
+					Core::RaceMenuSync::ShadersInvalidated();
+				}
 				const Layer after = ReadLayer(player, node, female);
 				spdlog::info(
-					"[overlays] {} layer {} ({}) = texture '{}', colour {} alpha {:.2f}, glow {} alpha {:.2f} (edit ended)",
-					key, index, node, after.texture, Hex(after.color), after.alpha, Hex(after.glow), after.glowAlpha);
+					"[overlays] {} layer {} ({}) = texture '{}', colour {} alpha {:.2f}, glow {} alpha {:.2f} on {} (edit ended)",
+					key, index, node, after.texture, Hex(after.color), after.alpha, Hex(after.glow), after.glowAlpha,
+					EditedActor::Who(player));
 				PushOverlays("after a final write");
 			}
 		}
@@ -784,7 +814,7 @@ namespace Lifecast::Edit::Overlays
 	std::vector<FilmRows> FilmOverlayRows()
 	{
 		std::vector<FilmRows> out;
-		auto*                 player = RE::PlayerCharacter::GetSingleton();
+		auto*                 player = EditedActor::Get();
 		if (!player || !Overlay() || !Override()) {
 			return out;
 		}

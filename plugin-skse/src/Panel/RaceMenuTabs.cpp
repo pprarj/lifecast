@@ -378,7 +378,7 @@ namespace Lifecast::Panel::RaceMenuTabs
 
 		// The category list is not final when the panel comes on screen: a mod
 		// adds its tabs from Papyrus after the menu opens (17 entries at the
-		// instant, 20 five seconds later - Docs\VERIFY.md V095, D091). One read
+		// instant, 20 five seconds later - D091). One read
 		// at a moment we pick would hand the page a list with the mod tabs
 		// missing, and a check that every entry has a home would pass over 17 of
 		// 20. So the list is watched while the menu is open, and pushed again

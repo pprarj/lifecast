@@ -4,6 +4,7 @@
 #include "Panel/Switcher.h"
 
 #include "Edit/FilmPaint.h"
+#include "Edit/Npc.h"
 #include "Edit/Session.h"
 #include "Panel/Bridge.h"
 #include "Panel/Panel.h"
@@ -47,8 +48,8 @@ namespace Lifecast::Panel::Switcher
 
 		// A native MessageBoxMenu is open over the Lifecast, and the panel has let go of
 		// the focus so the box can be answered. A focused browser keeps the keyboard
-		// from reaching a native menu and takes the mouse as well (measured in
-		// Docs/MEDIDO-E23.md: Esc closes such a box with the panel released, never
+		// from reaching a native menu and takes the mouse as well (measured:
+		// Esc closes such a box with the panel released, never
 		// with it focused). While this is set the focus watch does not count the
 		// loss as the player leaving.
 		bool g_boxSuspended = false;
@@ -361,6 +362,7 @@ namespace Lifecast::Panel::Switcher
 			}
 			g_showRaceMenuFn = command->executeFunction;
 			RE::SCRIPT_FUNCTION::Execute_t* ours = &ShowRaceMenuCommand;
+			LIFECAST_VR_BEFORE("console command write (ShowRaceMenu executeFunction)");
 			REL::safe_write(reinterpret_cast<std::uintptr_t>(&command->executeFunction), &ours, sizeof(ours));
 			spdlog::info("[switch] showracemenu taken over: typed into the console, it closes the console before the editor opens");
 		}
@@ -734,9 +736,41 @@ namespace Lifecast::Panel::Switcher
 		SetMode(Mode::kPortraits);
 	}
 
+	void OpenEditorSoon(const char* a_why)
+	{
+		if (IsOpen(RE::RaceSexMenu::MENU_NAME)) {
+			spdlog::info("[switch] open asked ({}): the editor is already open", a_why);
+			return;
+		}
+		if (IsOpen(RE::Console::MENU_NAME)) {
+			if (auto* queue = RE::UIMessageQueue::GetSingleton()) {
+				queue->AddMessage(RE::Console::MENU_NAME, RE::UI_MESSAGE_TYPE::kHide, nullptr);
+			}
+			g_pending = {};
+			g_pending.on = true;
+			g_pending.askedAt = Clock::now();
+			spdlog::info("[switch] open asked ({}) with the console open - it closes the console first", a_why);
+			return;
+		}
+		spdlog::info("[switch] open asked ({})", a_why);
+		OpenEditor();
+	}
+
 	void ShowRaceMenu()
 	{
 		if (g_mode != Mode::kLifecast) {
+			return;
+		}
+		// D389: over an NPC, RaceMenu's own film would edit the player. The
+		// panel keeps the screen and asks for the focus again.
+		if (Edit::Npc::Active()) {
+			spdlog::info("[switch] RaceMenu refused: the editor is over an NPC - the panel asks for the focus again");
+			// D416: and the page is told the mode again, so the bar with
+			// Cancel and Finish is there when the focus comes back.
+			Edit::Npc::SayStateAgain("the swap to RaceMenu was refused");
+			g_focusSeen = false;
+			g_shownAt = Clock::now();
+			Panel::RequestFocus();
 			return;
 		}
 

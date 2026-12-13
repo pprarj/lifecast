@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Edit/FilmPaint.h"
+#include "Edit/EditedActor.h"
 
 #include "Edit/Overlays.h"
 #include "Edit/Tints.h"
@@ -160,6 +161,10 @@ namespace Lifecast::Edit::FilmPaint
 
 	void Sync(const char* a_why)
 	{
+		if (EditedActor::IsNpc()) {  // D389: the film shows the player, and RaceMenu keeps the player's paints
+			spdlog::info("[filmpaint] sync ({}) skipped: the editor is over an NPC", a_why);
+			return;
+		}
 		auto* tasks = SKSE::GetTaskInterface();
 		if (!tasks) {
 			spdlog::warn("[filmpaint] no task interface - RaceMenu's tints and paints keep their old values");

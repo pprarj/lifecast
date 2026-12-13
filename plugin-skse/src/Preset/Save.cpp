@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Preset/Save.h"
+#include "Edit/EditedActor.h"
 
 #include "Edit/Body.h"
 #include "Edit/Likeness.h"
@@ -12,6 +13,7 @@
 #include "Preset/Guard.h"
 #include "Preset/Jslot.h"
 #include "Preset/Library.h"
+#include "Preset/NpcPreset.h"
 
 #include <fstream>
 #include <sstream>
@@ -112,7 +114,7 @@ namespace Lifecast::Preset::Save
 				{ "name", a_name },
 				{ "ok", a_ok },
 				{ "why", a_why },
-				{ "fallback", a_fallback },
+				{ "fallback", a_fallback && !Edit::EditedActor::IsNpc() },  // RaceMenu's page has the player
 				{ "size", a_size },
 				{ "ms", a_ms },
 			};
@@ -429,7 +431,7 @@ namespace Lifecast::Preset::Save
 				return;
 			}
 			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = Edit::EditedActor::Get();
 			if (!vm || !player) {
 				spdlog::warn("[preset-save] #{} no {} - not saved", a_id, vm ? "player" : "Papyrus VM");
 				Finish(a_id, false, "the game is not ready");
@@ -448,7 +450,7 @@ namespace Lifecast::Preset::Save
 		void Dispatch(Pending a_pending)
 		{
 			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = Edit::EditedActor::Get();
 			if (!vm || !player) {
 				spdlog::warn("[preset-save] no {} - not saved", vm ? "player" : "Papyrus VM");
 				Reply(a_pending.name, false, "the game is not ready", true);
@@ -465,6 +467,18 @@ namespace Lifecast::Preset::Save
 			g_pending = std::move(a_pending);
 			spdlog::info("[preset-save] #{} \"{}\" asked - {}, overwrite {}", id, file,
 				kind == Kind::kPreview ? "preview" : "save", overwrite);
+
+			if (Edit::EditedActor::IsNpc()) {
+				// RaceMenu's editor writes the player, whoever is on screen.
+				if (const auto why = NpcPreset::Write(file, std::string(kFolder) + "\\" + file + Library::kExtension); !why.empty()) {
+					const auto name = g_pending->name;
+					g_pending.reset();
+					Reply(name, false, why, false);
+					return;
+				}
+				Finish(id, true, "saved through RaceMenu's preset interface");
+				return;
+			}
 
 			if (auto* tasks = SKSE::GetTaskInterface()) {
 				tasks->AddUITask([id, file]() {

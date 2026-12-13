@@ -81,6 +81,14 @@
 //                                        only set together, through
 //                                        Panel/ActorKey.h: a settings-set for
 //                                        either is refused
+//   npcEditorKey         a DirectInput   the key that opens the editor over
+//                        scan code       the NPC under the crosshair, or with
+//                                        the console open the one selected
+//                                        in it (D389, D391, D440,
+//                                        Edit/Npc.h); 87, F11. Set with its
+//                                        pair through Panel/ActorKey.h
+//   npcEditorModifiers   0 to 7          as actorPanelModifiers; 0. Never
+//                                        the same pair as the actor panel's
 
 #pragma once
 
@@ -116,4 +124,16 @@ namespace Lifecast::Core::Settings
 	// judged already. False: it could not be written, and holds for this game
 	// only. Game thread.
 	bool SetActorPanelKey(int a_dik, int a_modifiers);
+
+	// D389, D391: the "npcEditorKey" and "npcEditorModifiers" keys - the key
+	// that opens the editor over the NPC under the crosshair, or with the
+	// console open the one selected in it (Edit/Npc, D440). F11 with none by default; judged like the actor
+	// panel's pair, and never the same pair as it. Set together, through
+	// Panel/ActorKey.h ("npc-key-*"), from the Settings of every backend.
+	int NpcEditorKey();
+	int NpcEditorModifiers();
+
+	// Keeps both, in one write, and tells the page. Judged already. False: it
+	// could not be written, and holds for this game only. Game thread.
+	bool SetNpcEditorKey(int a_dik, int a_modifiers);
 }

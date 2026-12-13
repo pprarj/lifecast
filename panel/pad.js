@@ -15,6 +15,11 @@
 //   LT                  the stage's zoom, as its Zoom button (+ in the free camera)
 //   RT                  the stage's zoom out: its - in the free camera, the same
 //                       RaceMenu zoom as LT in standard
+//                       (LT and RT do nothing in VR, where the headset is the
+//                       camera: D385)
+//
+// The keyboard drives the same ring (1.8.0 E17): the arrow keys are the
+// D-pad and Enter is A, outside any field that takes typing.
 //
 // In a list of rows that are not buttons (the OBody list) up and down walk the
 // rows one by one and A is the row's click.
@@ -38,8 +43,9 @@
 // a value of its own. The ring is a class (.pad-focus), not the browser's
 // focus: a button that took the real focus would keep it after the mouse
 // came back, and a text field that took it would start typing. The ring goes
-// away at the first mouse press or key, and comes back where it was at the
-// next controller press.
+// away at the first mouse press or other key, and comes back where it was at
+// the next controller press or arrow key - on the control the mouse left the
+// real focus on, if any.
 "use strict";
 
 const LifecastPad = (() => {
@@ -806,6 +812,9 @@ const LifecastPad = (() => {
     } else if (a_data.b === "LB" || a_data.b === "RB") {
       presses += 1;
       category(a_data.b === "RB" ? 1 : -1);
+    } else if ((a_data.b === "LT" || a_data.b === "RT") &&
+      document.documentElement.classList.contains("lifecast-vr")) {
+      // VR (D385): no camera zoom there.
     } else if (a_data.b === "LT") {
       // The zoom of the stage's bar, whatever the ring is on: stage.js picks
       // RaceMenu's far/near in standard and one step closer in free.
@@ -831,6 +840,131 @@ const LifecastPad = (() => {
   document.addEventListener("keydown", hide, true);
 
   LifecastBridge.on("pad", onPad);
+
+  // --- the keyboard (1.8.0 E17) ---
+  //
+  // The arrow keys are the D-pad and Enter is A, over the same ring: up and
+  // down (and left and right off a slider) move it, left and right on a
+  // slider are one press of its < or >, Enter clicks. The first press with
+  // the ring hidden shows it, as the controller's does. Nothing here writes a
+  // value of its own either.
+  //
+  // A key is the field's while a field takes typing (a text field, a typed
+  // value, the picker's hex, a number box, a list): it goes on to the field
+  // untouched - but up and down leave a one-line text field (as B) and move
+  // on from it. With Ctrl, Alt or Meta held it is somebody else's shortcut.
+  //
+  // The key is read by name and, where a backend leaves the name out, by
+  // keyCode: Prisma reports `code` empty (undokeys.js) and Space as
+  // "Unidentified" (keyboard.js), so the name alone is not trusted to be
+  // there. Every first press (not a repeat) goes to the Lifecast.log as one
+  // "nav-key" line, with what the page received and what it did, so a round
+  // on a real keyboard says where a press that did nothing stopped.
+  const KEY_DIRS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+    Up: "up", Down: "down", Left: "left", Right: "right" };
+  const KEYCODE_DIRS = { 37: "left", 38: "up", 39: "right", 40: "down" };
+
+  function keyDir(a_e) {
+    return KEY_DIRS[a_e.key] || KEYCODE_DIRS[a_e.keyCode] || null;
+  }
+
+  function isEnter(a_e) {
+    return a_e.key === "Enter" || a_e.keyCode === 13;
+  }
+
+  // What takes the arrows and Enter for itself while it has the real focus.
+  function typing(a_el) {
+    if (!a_el || !a_el.matches) {
+      return false;
+    }
+    if (a_el.isContentEditable || a_el.matches("textarea, select")) {
+      return true;
+    }
+    return a_el.matches("input") && !a_el.matches("[type=range], [type=checkbox], [type=radio], [type=button], [type=submit], [type=reset]");
+  }
+
+  // A control that took the real focus from the mouse (a range, a button)
+  // is where the ring shows up, not where it was before the mouse.
+  function fromFocus() {
+    const active = document.activeElement;
+    if (shown || !active || active === document.body || !active.closest) {
+      return;
+    }
+    const row = active.closest(".slider, .pad-row");
+    const stop = row || (active.matches(TARGETS) ? active : null);
+    if (stop && document.contains(stop) && !hidden(stop)) {
+      if (cur && cur !== stop) {
+        cur.classList.remove("pad-focus");
+      }
+      cur = stop;
+    }
+  }
+
+  function reportKey(a_e, a_what) {
+    if (a_e.repeat) {
+      return;
+    }
+    LifecastBridge.send("nav-key", {
+      what: a_what, key: a_e.key, code: a_e.code, kc: a_e.keyCode, rp: a_e.repeat, last: last,
+    });
+  }
+
+  // On window, in the capture phase: ahead of the "keydown" that hides the
+  // ring (below, on document), which a handled key never reaches.
+  // keycapture.js, registered first, still takes every key while Settings
+  // listens for one.
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      const dir = keyDir(e);
+      const enter = !dir && isEnter(e);
+      if (!dir && !enter) {
+        return;
+      }
+      if (e.ctrlKey || e.altKey || e.metaKey) {
+        reportKey(e, "modifier");
+        return;
+      }
+      const active = document.activeElement;
+      if (typing(active)) {
+        // Up and down leave a one-line text field, as B does, and go on from
+        // it: nothing in such a field uses them, and without them a field
+        // the keyboard entered had no way back out. Anything else is the
+        // field's.
+        if ((dir === "up" || dir === "down") && active.matches(TEXT) && !active.matches("textarea")) {
+          e.preventDefault();
+          e.stopPropagation();
+          const hex = pickerOf(active) ? pickerOf(active).lifecastPad.hex : null;
+          const spot = hex || active.closest(".slider") || active;
+          active.blur();
+          setCur(spot);
+          presses += 1;
+          go(dir, e.repeat);
+          reportKey(e, "leave field");
+          return;
+        }
+        reportKey(e, "field");
+        return;
+      }
+      if (enter && e.repeat) {
+        // One click per press, as A.
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      fromFocus();
+      presses += 1;
+      if (dir) {
+        go(dir, e.repeat);
+      } else {
+        activate();
+      }
+      reportKey(e, dir ? "move" : "enter");
+    },
+    true
+  );
 
   function describe(a_el) {
     if (!a_el) {

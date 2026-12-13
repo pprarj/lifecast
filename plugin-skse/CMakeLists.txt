@@ -10,7 +10,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     Lifecast
-    VERSION 1.7.0
+    VERSION 1.8.0
     LANGUAGES CXX
 )
 
@@ -39,6 +39,17 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # ---------------------------------------------------------------------------
 option(LIFECAST_TUNING "Let the panel retune the character view's six numbers at run time" OFF)
 
+# D417: the build under test names itself. LIFECAST_STAGE is the stage of the
+# development line the build comes from ("e30"), empty for a release; the DLL
+# logs "Lifecast v<version>-<stage> loaded" and answers the page's hello with
+# the same string, and the page's own PAGE_VERSION (panel/panel.js) says it too.
+set(LIFECAST_STAGE "")
+if(LIFECAST_STAGE STREQUAL "")
+    set(LIFECAST_VERSION_LABEL "${PROJECT_VERSION}")
+else()
+    set(LIFECAST_VERSION_LABEL "${PROJECT_VERSION}-${LIFECAST_STAGE}")
+endif()
+
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Version.h.in"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/Version.h"
@@ -50,11 +61,30 @@ configure_file(
 # this project's own and is stated here as a version, so that it can be read
 # off this file instead of being inferred from whatever is checked out.
 #
-# ENABLE_SKYRIM_VR is forced OFF: VR is out of the 1.0 scope by design.
-# It also avoids needing the nested openvr submodule, which is not
-# initialized here.
+# Two binaries, never one (D376). LIFECAST_VR OFF - the default, and what
+# the vs2022-windows preset builds - is the SE/AE DLL: VR forced off, so the
+# nested openvr submodule is not needed. LIFECAST_VR ON - the vs2022-windows-vr
+# preset - is a separate VR-only DLL: CommonLib is built for Skyrim VR alone,
+# which needs extern/commonlibsse-ng/extern/openvr initialized
+# (git -C extern/commonlibsse-ng submodule update --init extern/openvr).
+option(LIFECAST_VR "Build the Skyrim VR DLL instead of the SE/AE one" OFF)
+
 set(BUILD_TESTS OFF CACHE BOOL "Disable CommonLibSSE-NG tests in consumer" FORCE)
-set(ENABLE_SKYRIM_VR OFF CACHE BOOL "Lifecast does not target VR" FORCE)
+if(LIFECAST_VR)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/extern/commonlibsse-ng/extern/openvr/headers/openvr.h")
+        message(FATAL_ERROR
+            "LIFECAST_VR is ON but the openvr submodule of CommonLib is not initialized: "
+            "git -C extern/commonlibsse-ng submodule update --init extern/openvr")
+    endif()
+    set(ENABLE_SKYRIM_SE OFF CACHE BOOL "VR build: no SE" FORCE)
+    set(ENABLE_SKYRIM_AE OFF CACHE BOOL "VR build: no AE" FORCE)
+    set(ENABLE_SKYRIM_VR ON CACHE BOOL "VR build" FORCE)
+    message(STATUS "LIFECAST_VR is ON - this is the Skyrim VR DLL, not the SE/AE one.")
+else()
+    set(ENABLE_SKYRIM_SE ON CACHE BOOL "SE/AE build" FORCE)
+    set(ENABLE_SKYRIM_AE ON CACHE BOOL "SE/AE build" FORCE)
+    set(ENABLE_SKYRIM_VR OFF CACHE BOOL "The SE/AE DLL does not target VR" FORCE)
+endif()
 add_subdirectory(extern/commonlibsse-ng EXCLUDE_FROM_ALL)
 
 include(extern/commonlibsse-ng/cmake/CommonLibSSE.cmake)
@@ -88,6 +118,12 @@ add_commonlibsse_plugin(
         src/Edit/Finish.cpp
         src/Edit/Light.cpp
         src/Edit/Likeness.cpp
+        src/Edit/Npc.cpp
+        src/Edit/NpcBody.cpp
+        src/Edit/NpcFace.cpp
+        src/Edit/NpcSave.cpp
+        src/Edit/NpcHead.cpp
+        src/Edit/NpcSnapshot.cpp
         src/Edit/Overlays.cpp
         src/Edit/RacePresets.cpp
         src/Edit/RaceSex.cpp
@@ -122,8 +158,20 @@ add_commonlibsse_plugin(
         src/Preset/Jslot.cpp
         src/Preset/Library.cpp
         src/Preset/Load.cpp
+        src/Preset/NpcPreset.cpp
         src/Preset/Save.cpp
 )
+
+# The Skyrim VR first-run trail (D383): a line before each path whose
+# behaviour in VR is unknown, the runtime, the film entries and the input
+# devices; the VR controller reader (D384, src/Panel/VrPad.h); and the body
+# turn through RaceMenu VR 2 (D385, src/Panel/VrStage.h). Only the
+# VR DLL compiles them; in the SE/AE DLL the macros of
+# src/Core/VrLog.h and src/Panel/VrPad.h expand to nothing.
+if(LIFECAST_VR)
+    target_sources(${PROJECT_NAME} PRIVATE src/Core/VrLog.cpp src/Panel/VrPad.cpp src/Panel/VrStage.cpp)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE LIFECAST_VR=1)
+endif()
 
 # Drop the generated SKSE declaration (D328). It hardcodes
 # StructCompatibility::Independent and cannot express the Address Library
@@ -216,6 +264,12 @@ endif()
 # ---------------------------------------------------------------------------
 if(MSVC)
     target_link_options(${PROJECT_NAME} PRIVATE "/Brepro")
+endif()
+
+# The VR DLL is never deployed by default: the mod folder above is the SE/AE
+# one, and a VR build copied there would replace the DLL the game loads.
+if(NOT DEFINED LIFECAST_OUTPUT_FOLDER AND LIFECAST_VR)
+    set(LIFECAST_OUTPUT_FOLDER "")
 endif()
 
 if(NOT DEFINED LIFECAST_OUTPUT_FOLDER)

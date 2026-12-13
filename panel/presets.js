@@ -90,6 +90,7 @@
   fallbackGo.type = "button";
   fallbackGo.tabIndex = -1;
   fallbackGo.title = "Opens RaceMenu (F4 comes back)";
+  fallbackGo.classList.add("npc-hidden"); // RaceMenu's page has the player's presets only
   fallbackGo.addEventListener("click", () => LifecastBridge.send("show-racemenu", { for: "presets" }));
   fallback.appendChild(fallbackText);
   fallback.appendChild(fallbackGo);
@@ -107,6 +108,7 @@
   guardRename.title = "Keeps the existing preset and saves under a free name";
   const guardRaceMenu = LifecastControls.el("button", "panel-button", "RaceMenu");
   guardRaceMenu.title = "Opens RaceMenu, whose own save replaces the file (F4 comes back)";
+  guardRaceMenu.classList.add("npc-hidden");
   for (const b of [guardRename, guardRaceMenu]) {
     b.type = "button";
     b.tabIndex = -1;
@@ -167,6 +169,7 @@
     tabs.appendChild(b);
   }
   tabs.hidden = true;
+  tabs.classList.add("npc-hidden"); // the portraits are the player's
   tabPortraits.addEventListener("click", () => LifecastBridge.send("show-portraits"));
   LifecastBridge.on("portraits", (data) => {
     tabs.hidden = !(data && data.available === true);

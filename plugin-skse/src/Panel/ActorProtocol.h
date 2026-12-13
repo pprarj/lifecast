@@ -243,6 +243,34 @@ namespace Lifecast::Panel::ActorProtocol
 		return a_mask & ~(a_physical & ~a_held);
 	}
 
+	// The modifiers held, for a key that is judged when it goes down: counted
+	// from the game's events, and checked against the system at that moment.
+	struct ModifierHold
+	{
+		int mask{ 0 };
+		int physical{ 0 };
+
+		// a_system: the bits the system says are held now.
+		constexpr void Track(int a_bit, bool a_pressed, int a_system)
+		{
+			if (!a_pressed) {
+				mask &= ~a_bit;
+				physical &= ~a_bit;
+			} else if (!(mask & a_bit)) {
+				mask |= a_bit;
+				physical = (physical & ~a_bit) | (a_system & a_bit);
+			}
+		}
+
+		// kShift, kCtrl and kAlt held now; a bit that lost its release goes.
+		constexpr int Held(int a_system)
+		{
+			mask = HeldBits(mask, physical, a_system);
+			physical &= mask;
+			return Modifiers(mask);
+		}
+	};
+
 	inline constexpr bool ValidModifiers(std::int64_t a_modifiers)
 	{
 		return a_modifiers >= 0 && a_modifiers <= (kShift | kCtrl | kAlt);

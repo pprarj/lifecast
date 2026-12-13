@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Core/RaceMenuSync.h"
+#include "Edit/EditedActor.h"
 
 namespace Lifecast::Core::RaceMenuSync
 {
@@ -12,6 +13,10 @@ namespace Lifecast::Core::RaceMenuSync
 
 		void Send(const char* a_event, const std::string& a_str, float a_num = 0.0F, bool a_log = true)
 		{
+			// A5 (D389): over an NPC, RaceMenu is not told of edits - it would act on the player.
+			if (Edit::EditedActor::IsNpc()) {
+				return;
+			}
 			auto* source = SKSE::GetModCallbackEventSource();
 			if (!source) {
 				spdlog::warn("[sync] no mod callback source - {} \"{}\" not sent", a_event, a_str);

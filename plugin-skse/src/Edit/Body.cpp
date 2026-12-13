@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Edit/Body.h"
+#include "Edit/EditedActor.h"
 
 #include "Core/ObodyApi.h"
 #include "Core/ObodyLink.h"
@@ -18,9 +19,9 @@ namespace Lifecast::Edit::Body
 
 		namespace API = OBody::API;
 
-		bool IsFemale(RE::PlayerCharacter* a_player)
+		bool IsFemale(RE::Actor* a_actor)
 		{
-			auto* npc = a_player->GetActorBase();
+			auto* npc = a_actor->GetActorBase();
 			return npc && npc->GetSex() == RE::SEX::kFemale;
 		}
 
@@ -48,12 +49,12 @@ namespace Lifecast::Edit::Body
 			bool        obodyFemale = false;
 		};
 
-		Assigned Current(API::IPluginInterface* a_obody, RE::PlayerCharacter* a_player)
+		Assigned Current(API::IPluginInterface* a_obody, RE::Actor* a_actor)
 		{
 			// The header asks for flags to be initialized before the call.
 			API::PresetAssignmentInformation info{};
 			info.flags = API::PresetAssignmentInformation::Flags::None;
-			a_obody->GetPresetAssignedToActor(a_player, info);
+			a_obody->GetPresetAssignedToActor(a_actor, info);
 			return { std::string(info.presetName),
 				(info.flags & API::PresetAssignmentInformation::Flags::IsFemale) != 0 };
 		}
@@ -61,7 +62,7 @@ namespace Lifecast::Edit::Body
 		void Push(const char* a_why)
 		{
 			auto* obody = Core::ObodyLink::Ready();
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			if (!obody || !player) {
 				spdlog::info("[body] {}: {} - sending not ready", a_why, obody ? "no player" : "OBody not ready");
 				Panel::Bridge::Send("body", { { "ready", false } });
@@ -109,11 +110,11 @@ namespace Lifecast::Edit::Body
 			return out;
 		}
 
-		void Keep(RE::PlayerCharacter* a_player, const std::vector<Core::SkeeLink::MorphValue>& a_before,
+		void Keep(RE::Actor* a_actor, const std::vector<Core::SkeeLink::MorphValue>& a_before,
 			bool a_readBefore)
 		{
 			std::vector<Core::SkeeLink::MorphValue> afterValues;
-			if (!a_readBefore || !Core::SkeeLink::ReadBodyMorphs(a_player, afterValues)) {
+			if (!a_readBefore || !Core::SkeeLink::ReadBodyMorphs(a_actor, afterValues)) {
 				Forget("SKEE could not be read around the body-set");
 				return;
 			}
@@ -182,7 +183,7 @@ namespace Lifecast::Edit::Body
 				return;
 			}
 			auto* obody = Core::ObodyLink::Ready();
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			if (!obody || !player) {
 				spdlog::warn("[body] body-set \"{}\": {} - ignored, resending", name,
 					obody ? "no player" : "OBody not ready");
@@ -200,7 +201,7 @@ namespace Lifecast::Edit::Body
 			const bool found = obody->AssignPresetToActor(player, payload);
 			const auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
 			const auto after = Current(obody, player);
-			spdlog::info("[body] body-set \"{}\": OBody {} in {} us; assigned \"{}\" -> \"{}\"", name,
+			spdlog::info("[body] body-set \"{}\" on {}: OBody {} in {} us; assigned \"{}\" -> \"{}\"", name, EditedActor::Who(player),
 				found ? "applied it" : "does not know that preset", us, before.name, after.name);
 			if (found) {
 				Keep(player, morphsBefore, readBefore);
@@ -217,11 +218,11 @@ namespace Lifecast::Edit::Body
 		{
 			Forget("a load replaced the character");
 			auto* obody = Core::ObodyLink::Ready();
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			if (!obody || !player) {
 				return;
 			}
-			spdlog::info("[body] character replaced: OBody says the player carries \"{}\"",
+			spdlog::info("[body] character replaced: OBody says {} carries \"{}\"", EditedActor::Who(player),
 				Current(obody, player).name);
 		}
 

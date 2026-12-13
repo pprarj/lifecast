@@ -45,6 +45,7 @@
     ["mouth-shape", "Mouth Shape", "Mouth"],
   ];
 
+  const SHAPE_KEYS = new Set(["nose-type", "eye-shape", "mouth-shape"]);
   const PART_KEYS = new Set(["hair", "facial-hair", "eyes", "brows", "scar"]);
   // The four head-part lists that also open as a pop-up (listpick.js); the
   // DLL sends their entries once per build of the lists, in "look-lists".
@@ -77,6 +78,7 @@
       step: 1,
       button: 1,
       typed: key === "weight",
+      shape: SHAPE_KEYS.has(key),
       format: (v) => (entry.kind === "list" ? String(v) + " / " + String(entry.count - 1) : String(Math.round(v))),
       send: (v, final, id) => send(key, v, final, id),
       identity: isPart ? () => entry.ident : undefined,
@@ -94,7 +96,8 @@
               label: label,
               before: { i: before, id: was },
               after: to,
-              apply: (v) => put(v.i, v.id),
+              // -1 is the part the NPC or the player had, in no list (D392): no identity to look up.
+              apply: (v) => put(v.i, v.i < 0 ? null : v.id),
               describe: (v) => v.i,
             };
           }
@@ -179,6 +182,13 @@
           send("hair-rgb", index, true);
           return;
         }
+        if (index < 0) {
+          // The colour the head had, in no list (D392): the DLL puts it back.
+          entry.row.mark(true);
+          entry.index = -1;
+          send("hair-color", -1, true);
+          return;
+        }
         entry.row.set(index);
         entry.index = index; // the DLL's answer says so too; a second click before it must see it
         entry.color = entry.swatches && entry.swatches[index];
@@ -187,8 +197,9 @@
       };
       b.addEventListener("click", () => {
         // Over a free colour the row rests on a stand-in 0: the colour is the "before".
+        // With no colour to show, the value in no list is -1 (D392).
         const before =
-          entry.index < 0 && typeof entry.color === "string" ? entry.color : Number(entry.row.input.value);
+          entry.index < 0 ? (typeof entry.color === "string" ? entry.color : -1) : Number(entry.row.input.value);
         pick(i);
         LifecastHistory.record({ label: "Hair Color", before: before, after: i, apply: pick });
       });
@@ -280,7 +291,9 @@
         entry.row.set(0);
         entry.row.mark(true);
         // A free hair colour is no list entry, but the DLL sends it: show it (F15).
-        entry.row.valueEl.textContent = typeof c.color === "string" ? c.color.toUpperCase() : "--";
+        // Off the list: "--" and the list's last place, as the stepper writes it.
+        entry.row.valueEl.textContent = typeof c.color === "string" ? c.color.toUpperCase() :
+          "-- / " + String(Math.max(entry.count - 1, 0));
       } else {
         entry.row.set(c.index);
       }

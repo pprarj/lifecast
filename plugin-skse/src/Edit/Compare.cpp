@@ -832,8 +832,8 @@ namespace Lifecast::Edit::Compare
 		// already has the player's face. Every field is logged before and after.
 		// A pointer member the duplicate shares with the player's base is NOT
 		// written (it would write the player); it is logged as shared. Members
-		// not confirmed in RE/T/TESNPC.h are not written and are listed in the
-		// MEDIDO as not covered: the player's live tint masks, which live outside
+		// not confirmed in RE/T/TESNPC.h are not written, nor
+		// covered: the player's live tint masks, which live outside
 		// the NPC, and the engine's own copy semantics, which no header states.
 
 		const char* FormLabel(const RE::TESForm* a_form)
@@ -3401,6 +3401,7 @@ namespace Lifecast::Edit::Compare
 		if (g_installed) {
 			return;
 		}
+		LIFECAST_VR_BEFORE("save hook install (Character vtable slot 0x0D)");
 		REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_Character[0] };
 		KeepOutOfSave::func = vtbl.write_vfunc(0x0D, KeepOutOfSave::thunk);
 		spdlog::info("[compare] save filter on Character::CheckSaveGame (0x0D) installed");
@@ -3481,6 +3482,13 @@ namespace Lifecast::Edit::Compare
 		g_partsDue = PartsDue::kNo;
 		g_turn = 0.0f;
 		Panel::Stage::ClearPairShift();
+	}
+
+	bool IsFigure(const RE::TESObjectREFR* a_ref)
+	{
+		const auto is = [&](const RE::ObjectRefHandle& a_handle) { return a_ref && a_handle.get().get() == a_ref; };
+		return is(g_twin) || std::any_of(g_made.begin(), g_made.end(), is) ||
+		       std::any_of(g_leaving.begin(), g_leaving.end(), [&](const Leaving& a_l) { return is(a_l.handle); });
 	}
 
 	void MirrorWorn()

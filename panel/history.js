@@ -261,6 +261,9 @@ const LifecastHistory = (() => {
     redo: redo,
     undoAll: undoAll,
     clear: clear,
+    // Whether what is being sent right now is the history putting a value
+    // back, not the hand.
+    applying: () => applying,
     // For a measurement from outside the page: how many entries can still
     // be undone, how many exist, and what happened in order.
     depth: () => at,

@@ -10,6 +10,7 @@
 
 #include "Core/Settings.h"
 #include "Edit/Likeness.h"
+#include "Edit/NpcProtocol.h"
 #include "Panel/ActorPanel.h"
 #include "Panel/ActorProtocol.h"
 #include "Panel/Bridge.h"
@@ -19,6 +20,7 @@ namespace Lifecast::Panel::ActorKey
 	namespace
 	{
 		namespace Proto = ActorProtocol;
+		namespace NpcProto = Edit::NpcProtocol;
 		using json = nlohmann::json;
 
 		constexpr auto kListenFor = std::chrono::seconds(10);
@@ -26,29 +28,44 @@ namespace Lifecast::Panel::ActorKey
 		// The key in the low byte, the modifiers in the next.
 		constexpr int Pack(int a_key, int a_modifiers) { return (a_key & 0xFF) | (a_modifiers << 8); }
 
-		std::atomic<int> g_pair{ Pack(static_cast<int>(Proto::kDefaultOpenKey), 0) };
+		// One key the player sets in Settings: the actor panel's (D365) or the
+		// NPC editor's (D391). Same rules, same messages under its own prefix.
+		struct Slot
+		{
+			const char*      log;     // "[actor] open key" / "[npc] editor key"
+			const char*      prefix;  // "actor-key" / "npc-key": the messages
+			std::atomic<int> pair{ 0 };
+			std::string      why;     // the last refusal, until the next act. Game thread
+		};
+
+		Slot g_actor{ "[actor] open key", "actor-key" };
+		Slot g_npc{ "[npc] editor key", "npc-key" };
+
 		std::atomic_bool g_listening = false;
+		std::atomic<Slot*> g_listener{ nullptr };  // which slot listens
 		std::atomic<int> g_generation = 0;
 		// When the last listening ended by a key, steady clock, ms.
 		std::atomic<long long> g_heardAtMs{ -1000000 };
 		constexpr long long    kAfterHeardMs = 300;
+
+		Pair Unpack(int a_v) { return { a_v & 0xFF, a_v >> 8 }; }
+
+		Slot& Other(const Slot& a_s) { return &a_s == &g_actor ? g_npc : g_actor; }
 
 		long long NowMs()
 		{
 			return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 		}
 
-		// Ends the listening for the one that heard; false for the ones after it.
-		bool TakeListening()
+		// Ends the listening for the one that heard; nullptr for the ones after it.
+		Slot* TakeListening()
 		{
 			if (!g_listening) {
-				return false;
+				return nullptr;
 			}
 			g_heardAtMs = NowMs();
-			return g_listening.exchange(false);
+			return g_listening.exchange(false) ? g_listener.load() : nullptr;
 		}
-
-		std::string g_why;  // the last refusal, until the next act. Game thread
 
 		// The Likeness's key when it is known, 0 when it is not.
 		int LikenessKey()
@@ -69,86 +86,136 @@ namespace Lifecast::Panel::ActorKey
 			return std::string(map->GetUserEventName(static_cast<std::uint32_t>(a_key), RE::INPUT_DEVICE::kKeyboard));
 		}
 
-		json State()
+		// The default of a slot: F10 alone for the actor panel; F11 alone for the
+		// NPC editor, or Shift + F11 when the actor panel has F11 alone.
+		Pair Default(const Slot& a_s)
 		{
-			const auto  p = Current();
+			if (&a_s == &g_actor) {
+				return { static_cast<int>(Proto::kDefaultOpenKey), 0 };
+			}
+			const auto actor = Unpack(g_actor.pair.load());
+			const int  f11 = static_cast<int>(NpcProto::kDefaultKey);
+			return { f11, actor.key == f11 && actor.modifiers == 0 ? Proto::kShift : 0 };
+		}
+
+		json State(const Slot& a_s)
+		{
+			const auto  p = Unpack(a_s.pair.load());
 			const auto  use = GameUse(p.key);
 			std::string warn;
 			if (!use.empty()) {
 				const auto* k = KeyTable::Find(p.key);
 				warn = "The game uses " + std::string(k ? k->name : "this key") + " for \"" + use + "\".";
 			}
+			const auto d = Default(a_s);
 			return { { "key", p.key }, { "modifiers", p.modifiers }, { "text", Proto::KeyText(p.key, p.modifiers) },
-				{ "listening", g_listening.load() }, { "why", g_why }, { "warn", warn } };
+				{ "listening", g_listening.load() && g_listener.load() == &a_s }, { "why", a_s.why }, { "warn", warn },
+				{ "reset", Proto::KeyText(d.key, d.modifiers) } };
 		}
 
-		void Say()
+		void Say(const Slot& a_s)
 		{
-			Bridge::Send("actor-key", State());
+			Bridge::Send(a_s.prefix, State(a_s));
 		}
 
-		void Apply(int a_key, int a_modifiers, const char* a_from)
+		// Why a_key with a_modifiers may not be this slot's pair; "" when it may.
+		std::string Judge(const Slot& a_s, int a_key, int a_modifiers)
 		{
-			const auto was = Current();
 			const auto r = Proto::JudgeKey(a_key, a_modifiers, LikenessKey());
+			const auto other = Unpack(Other(a_s).pair.load());
+			if (&a_s == &g_npc) {
+				const auto n = NpcProto::JudgeKey(r != Proto::KeyRefusal::kNone, a_key, a_modifiers, other.key, other.modifiers);
+				if (n == NpcProto::KeyRefusal::kActorPanel) {
+					return NpcProto::WhyActorPanel();
+				}
+				if (n == NpcProto::KeyRefusal::kBase) {
+					return r == Proto::KeyRefusal::kEscape ? "Esc cannot open the character editor." : Proto::WhyKey(r);
+				}
+				return {};
+			}
 			if (r != Proto::KeyRefusal::kNone) {
-				g_why = Proto::WhyKey(r);
-				spdlog::info("[actor] open key refused ({}): 0x{:X} with modifiers {} - {} - stays {}", a_from, a_key, a_modifiers, g_why,
+				return Proto::WhyKey(r);
+			}
+			if (NpcProto::kInThisDll && a_key == other.key && a_modifiers == other.modifiers) {
+				return "This key opens the character editor. Add Shift, Ctrl or Alt to it, or choose another.";
+			}
+			return {};
+		}
+
+		void Apply(Slot& a_s, int a_key, int a_modifiers, const char* a_from)
+		{
+			const auto  was = Unpack(a_s.pair.load());
+			const auto  why = Judge(a_s, a_key, a_modifiers);
+			if (!why.empty()) {
+				a_s.why = why;
+				spdlog::info("{} refused ({}): 0x{:X} with modifiers {} - {} - stays {}", a_s.log, a_from, a_key, a_modifiers, a_s.why,
 					Proto::KeyText(was.key, was.modifiers));
-				Say();
+				Say(a_s);
 				return;
 			}
-			g_why.clear();
+			a_s.why.clear();
 			if (a_key == was.key && a_modifiers == was.modifiers) {
-				Say();
+				Say(a_s);
 				return;
 			}
-			g_pair = Pack(a_key, a_modifiers);
-			spdlog::info("[actor] open key now {} (0x{:X}, modifiers {}) from {}, was {} (0x{:X}, modifiers {})",
+			a_s.pair = Pack(a_key, a_modifiers);
+			spdlog::info("{} now {} (0x{:X}, modifiers {}) from {}, was {} (0x{:X}, modifiers {})", a_s.log,
 				Proto::KeyText(a_key, a_modifiers), a_key, a_modifiers, a_from, Proto::KeyText(was.key, was.modifiers), was.key,
 				was.modifiers);
-			if (!Core::Settings::SetActorPanelKey(a_key, a_modifiers)) {
-				g_why = "It could not be saved: it holds until the game is closed.";
+			const bool saved = &a_s == &g_actor ? Core::Settings::SetActorPanelKey(a_key, a_modifiers) :
+			                                      Core::Settings::SetNpcEditorKey(a_key, a_modifiers);
+			if (!saved) {
+				a_s.why = "It could not be saved: it holds until the game is closed.";
 			}
-			Say();
+			Say(a_s);
 		}
 
 		// A key heard, with the listening already ended. Game thread.
-		void Heard(int a_dik, const char* a_from)
+		void Heard(Slot& a_s, int a_dik, const char* a_from)
 		{
 			if (a_dik == 0x01) {
-				spdlog::info("[actor] open key: listening ended by Esc ({})", a_from);
-				Say();
+				spdlog::info("{}: listening ended by Esc ({})", a_s.log, a_from);
+				Say(a_s);
 				return;
 			}
-			Apply(a_dik, Current().modifiers, a_from);
+			Apply(a_s, a_dik, Unpack(a_s.pair.load()).modifiers, a_from);
 		}
 
-		void OnListen(const json& a_data)
+		void OnListen(Slot& a_s, const json& a_data)
 		{
 			const auto it = a_data.is_object() ? a_data.find("on") : a_data.end();
 			const bool on = it != a_data.end() && it->is_boolean() && it->get<bool>();
 			if (!on) {
-				Cancel("the panel asked");
+				if (g_listener.load() == &a_s) {
+					Cancel("the panel asked");
+				} else {
+					Say(a_s);
+				}
 				return;
 			}
 			auto* ui = RE::UI::GetSingleton();
 			if (!ui || !ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
-				spdlog::warn("[actor] open key: not listening - the editor is not open");
-				Say();
+				spdlog::warn("{}: not listening - the editor is not open", a_s.log);
+				Say(a_s);
 				return;
 			}
 			if (g_listening) {
-				Say();
-				return;
+				if (g_listener.load() != &a_s) {
+					// One key is listened for at a time: the other one stops.
+					Cancel("the other key asked");
+				} else {
+					Say(a_s);
+					return;
+				}
 			}
-			g_why.clear();
+			a_s.why.clear();
 			// The sink that hears the key has to be the first, so nothing else
 			// acts on it.
 			ActorPanel::EnsureInputSinkFirst("key capture");
 			const int generation = ++g_generation;
+			g_listener = &a_s;
 			g_listening = true;
-			spdlog::info("[actor] open key: listening for the next key");
+			spdlog::info("{}: listening for the next key", a_s.log);
 			std::thread([generation]() {
 				std::this_thread::sleep_for(kListenFor);
 				if (auto* tasks = SKSE::GetTaskInterface()) {
@@ -159,7 +226,7 @@ namespace Lifecast::Panel::ActorKey
 					});
 				}
 			}).detach();
-			Say();
+			Say(a_s);
 		}
 
 		void OnHeard(const json& a_data)
@@ -175,37 +242,59 @@ namespace Lifecast::Panel::ActorKey
 			if (Proto::ModifierBit(dik)) {
 				return;
 			}
-			if (!TakeListening()) {
+			auto* s = TakeListening();
+			if (!s) {
 				return;  // another ear was first
 			}
 			// 0: a key with a name this DLL does not have - refused as any other.
-			Heard(dik, "the panel");
+			Heard(*s, dik, "the panel");
 		}
 
-		void OnSet(const json& a_data)
+		void OnSet(Slot& a_s, const json& a_data)
 		{
 			const auto it = a_data.is_object() ? a_data.find("modifiers") : a_data.end();
 			if (it == a_data.end() || !it->is_number_integer()) {
-				spdlog::warn("[actor] actor-key-set without modifiers - ignored");
-				Say();
+				spdlog::warn("{}: {}-set without modifiers - ignored", a_s.log, a_s.prefix);
+				Say(a_s);
 				return;
 			}
-			g_listening = false;
+			if (g_listener.load() == &a_s) {
+				g_listening = false;
+			}
 			const auto m = it->get<std::int64_t>();
-			Apply(Current().key, Proto::ValidModifiers(m) ? static_cast<int>(m) : -1, "the boxes");
+			Apply(a_s, Unpack(a_s.pair.load()).key, Proto::ValidModifiers(m) ? static_cast<int>(m) : -1, "the boxes");
 		}
 
-		void OnReset(const json&)
+		void OnReset(Slot& a_s)
 		{
-			g_listening = false;
-			Apply(static_cast<int>(Proto::kDefaultOpenKey), 0, "Reset");
+			if (g_listener.load() == &a_s) {
+				g_listening = false;
+			}
+			const auto d = Default(a_s);
+			Apply(a_s, d.key, d.modifiers, "Reset");
+		}
+
+		// The bridge takes plain function pointers: one set per slot.
+		template <Slot* S>
+		void Register()
+		{
+			const std::string p = S->prefix;
+			Bridge::On(p + "-get", [](const json&) { Say(*S); });
+			Bridge::On(p + "-listen", [](const json& d) { OnListen(*S, d); });
+			Bridge::On(p + "-heard", [](const json& d) { OnHeard(d); });
+			Bridge::On(p + "-set", [](const json& d) { OnSet(*S, d); });
+			Bridge::On(p + "-reset", [](const json&) { OnReset(*S); });
 		}
 	}
 
 	Pair Current()
 	{
-		const int v = g_pair.load();
-		return { v & 0xFF, v >> 8 };
+		return Unpack(g_actor.pair.load());
+	}
+
+	Pair CurrentNpc()
+	{
+		return Unpack(g_npc.pair.load());
 	}
 
 	bool Listening()
@@ -220,30 +309,38 @@ namespace Lifecast::Panel::ActorKey
 
 	void HeardFromGame(int a_dik)
 	{
-		if (Proto::ModifierBit(a_dik) || !TakeListening()) {
+		if (Proto::ModifierBit(a_dik)) {
+			return;
+		}
+		auto* s = TakeListening();
+		if (!s) {
 			return;
 		}
 		if (auto* tasks = SKSE::GetTaskInterface()) {
-			tasks->AddTask([a_dik]() { Heard(a_dik, "the game's input"); });
+			tasks->AddTask([s, a_dik]() { Heard(*s, a_dik, "the game's input"); });
 		}
 	}
 
 	void Cancel(const char* a_why)
 	{
+		auto* s = g_listener.load();
 		if (!g_listening.exchange(false)) {
 			return;
 		}
-		spdlog::info("[actor] open key: listening ended ({})", a_why);
-		Say();
+		if (!s) {
+			s = &g_actor;
+		}
+		spdlog::info("{}: listening ended ({})", s->log, a_why);
+		Say(*s);
 	}
 
 	void Install()
 	{
-		g_pair = Pack(Core::Settings::ActorPanelKey(), Core::Settings::ActorPanelModifiers());
-		Bridge::On("actor-key-get", [](const json&) { Say(); });
-		Bridge::On("actor-key-listen", [](const json& d) { OnListen(d); });
-		Bridge::On("actor-key-heard", [](const json& d) { OnHeard(d); });
-		Bridge::On("actor-key-set", [](const json& d) { OnSet(d); });
-		Bridge::On("actor-key-reset", [](const json& d) { OnReset(d); });
+		g_actor.pair = Pack(Core::Settings::ActorPanelKey(), Core::Settings::ActorPanelModifiers());
+		Register<&g_actor>();
+		if constexpr (NpcProto::kInThisDll) {
+			g_npc.pair = Pack(Core::Settings::NpcEditorKey(), Core::Settings::NpcEditorModifiers());
+			Register<&g_npc>();
+		}
 	}
 }

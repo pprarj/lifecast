@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Edit/RaceSex.h"
+#include "Edit/EditedActor.h"
 
 #include "Edit/Appearance.h"
 #include "Edit/Session.h"
@@ -46,7 +47,7 @@ namespace Lifecast::Edit::RaceSex
 		// True from the ask to RaceMenuFilm until it has answered (the UI thread answers; OnTick reads).
 		std::atomic<bool> g_reasserting{ false };
 
-		RE::PlayerCharacter* Player() { return RE::PlayerCharacter::GetSingleton(); }
+		RE::Actor* Player() { return EditedActor::Get(); }
 
 		RE::TESNPC* Npc()
 		{

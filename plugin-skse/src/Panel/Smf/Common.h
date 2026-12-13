@@ -7,6 +7,27 @@
 
 namespace Lifecast::Panel::Smf::Common
 {
+	// D389: true while the editor is over an NPC ("npc-state"); what only the
+	// player has is not drawn then.
+	bool NpcMode();
+
+	// D392: the NPC's face cannot be reshaped - its sliders and the nose, eye
+	// and mouth types are greyed. Render thread, as the drawing.
+	bool ShapeLocked();
+
+	// Greys what is drawn while it lives.
+	class Greyed
+	{
+	public:
+		explicit Greyed(bool a_on);
+		~Greyed();
+		Greyed(const Greyed&) = delete;
+		Greyed& operator=(const Greyed&) = delete;
+
+	private:
+		bool _on;
+	};
+
 	// Queues one bridge message; View's Flush hands it to the bridge.
 	void Send(std::string_view a_type, nlohmann::json a_data = nlohmann::json::object());
 
@@ -24,6 +45,16 @@ namespace Lifecast::Panel::Smf::Common
 	// Logs the layout line a few frames from now, once what just changed
 	// (a section, a search, a rebuilt list) has been drawn.
 	void LayoutSoon();
+
+	// One row of a bar drawn centred in its window, as the page's centred
+	// flex rows (1.8.0 E23): RowBegin moves the cursor by the width the row
+	// had the frame before, RowEnd measures it again after its last item.
+	void RowBegin(std::string_view a_id);
+	void RowEnd(std::string_view a_id);
+
+	// A row's < > or an arrow key over a slider changed a value this frame:
+	// the arrow was the row's, not a move between the view's windows.
+	void ArrowUsed();
 
 	// ASCII lower case; other bytes as they are.
 	std::string Lower(std::string a_s);

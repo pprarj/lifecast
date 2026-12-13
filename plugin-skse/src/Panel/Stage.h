@@ -116,6 +116,10 @@
 //                                             "liftMin", "liftMax",
 //                                             "panMin", "panMax",
 //                                             "tiltMax" } }
+//                                 Over an NPC (D442) the same, with "npc": true:
+//                                 the turn, the distance to the point looked at
+//                                 and, as "lift", its height over the head. Only
+//                                 those three move; "stage-zoom" works in it.
 //   page -> dll  "stage-tune"   { "maxDistance", "liftUp", "panMax",
 //                                 "pairApart", "pairSpan", "ease" }
 //                                 (any subset; absent means leave alone)
@@ -406,4 +410,43 @@ namespace Lifecast::Panel::Stage
 	// of its own. The step itself is queued to the UI thread like every
 	// other move.
 	void Tick();
+
+	// D389, E25: over an NPC the camera is put in front of the NPC's head and
+	// POINTED at it - the world camera's own forward turned onto the head, put
+	// beside it so the head lands in the middle of the character view. Logs
+	// "[stage] npc aim" and "[stage] npc view (open)". Game thread; queues its
+	// work on the UI thread.
+	//
+	// D442: from there the player moves it. "stage-move" carries the CAMERA
+	// around the NPC (turn), closer and farther (distance) and up and down the
+	// body (lift); "stage-zoom" swaps the face and the whole body;
+	// "stage-reset" goes back to the opening view. The NPC's body never turns.
+	// The pan, the tilt, the free camera and the lock do nothing here. The
+	// rules are in Panel/NpcCamera.h; they start over with every opening, and
+	// "[stage] npc camera" logs one line per finished gesture.
+	void AimAtNpc(RE::Actor* a_npc);
+
+	// E25: one look at the NPC view, called every 100 ms while the editor is
+	// over an NPC. If anything moved the camera off the position or the
+	// direction it was given, it is put back and logged ("moved off the NPC");
+	// every 2 s "[stage] npc view" logs the camera, the target, the distance to
+	// the NPC's and to the player's head bone and where each head lands. A
+	// view the player moved is the one it was given, so it is not put back.
+	void HoldNpc();
+
+	// D436: the body was drawn at another size. The camera goes with it, so what
+	// the player was looking at stays where it was in the window. Game thread;
+	// queues its work on the UI thread.
+	void FollowNpc();
+
+	// E25: ends the NPC view.
+	void ReleaseNpc(const char* a_why);
+
+	// D445: while the editor is open, over the player or over an NPC, whoever
+	// stands between the camera and the character edited is hidden (the 3D root
+	// is not drawn), and shown again once out of the way, when the editor closes
+	// and here, when a game loads. Looked at on every step of the NPC's camera
+	// and, from Tick, every 100 ms. "[stage] in the way" logs who and when. Not in
+	// VR.
+	void GameLoading();
 }

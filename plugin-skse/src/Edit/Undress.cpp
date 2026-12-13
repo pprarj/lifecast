@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Edit/Undress.h"
+#include "Edit/EditedActor.h"
 
 #include "Edit/Compare.h"
 #include "Edit/Session.h"
@@ -124,9 +125,51 @@ namespace Lifecast::Edit::Undress
 			Panel::Bridge::Send("undress", { { "on", g_on } });
 		}
 
+		// On an NPC the change is applied at once instead of queued: nobody is
+		// there to drain the queue while the menu holds the game, and her AI
+		// would not consent (Edit/Compare found both on the second figure).
+		constexpr bool kNoQueue = false;
+		constexpr bool kForce = true;
+		constexpr bool kSilent = false;
+		constexpr bool kNow = true;
+
+		void TakeOff(RE::ActorEquipManager* a_equip, RE::Actor* a_actor, const Worn& a_worn)
+		{
+			if (EditedActor::IsNpc()) {
+				a_equip->UnequipObject(a_actor, a_worn.object, a_worn.extraList, 1, nullptr, kNoQueue, kForce, kSilent, kNow);
+			} else {
+				a_equip->UnequipObject(a_actor, a_worn.object, a_worn.extraList);
+			}
+		}
+
+		void PutOn(RE::ActorEquipManager* a_equip, RE::Actor* a_actor, RE::TESBoundObject* a_object, RE::ExtraDataList* a_list,
+			const RE::BGSEquipSlot* a_slot)
+		{
+			if (EditedActor::IsNpc()) {
+				a_equip->EquipObject(a_actor, a_object, a_list, 1, a_slot, kNoQueue, kForce, kSilent, kNow);
+			} else {
+				a_equip->EquipObject(a_actor, a_object, a_list, 1, a_slot);
+			}
+		}
+
+		// What an NPC wears, drawn again. Her clothes only: the player's way
+		// (Session::RequestRedraw) would build her head again, and undressing
+		// must not touch the face (D392).
+		void ShowWorn(RE::Actor* a_actor)
+		{
+			auto* process = a_actor->GetActorRuntimeData().currentProcess;
+			if (!process || !process->middleHigh) {
+				spdlog::warn("[undress] {} has no process to draw her clothes with", EditedActor::Who(a_actor));
+				return;
+			}
+			process->Set3DUpdateFlag(static_cast<RE::RESET_3D_FLAGS>(
+				static_cast<std::uint32_t>(RE::RESET_3D_FLAGS::kModel) | static_cast<std::uint32_t>(RE::RESET_3D_FLAGS::kSkin)));
+			process->Update3DModel(a_actor);
+		}
+
 		void DoUndress()
 		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			auto* equipManager = RE::ActorEquipManager::GetSingleton();
 			if (!player || !equipManager) {
 				return;
@@ -134,9 +177,9 @@ namespace Lifecast::Edit::Undress
 			++g_generation;
 			g_worn = CollectWorn(player);
 			for (auto& worn : g_worn) {
-				equipManager->UnequipObject(player, worn.object, worn.extraList);
+				TakeOff(equipManager, player, worn);
 			}
-			spdlog::info("[undress] unequipped {} worn item(s)", g_worn.size());
+			spdlog::info("[undress] unequipped {} worn item(s) of {}", g_worn.size(), EditedActor::Who(player));
 		}
 
 		// What was asked of one item at re-dress, to be checked against what the
@@ -152,13 +195,17 @@ namespace Lifecast::Edit::Undress
 		// Reads the player's hands and inventory and says, per item, whether it is
 		// on - in the hand it came off - and not only whether EquipObject was
 		// called. Runs on the game thread, some time after the dress.
-		void ReportResult(const std::vector<Asked>& a_items, std::size_t a_gone, std::uint32_t a_generation)
+		void ReportResult(const std::vector<Asked>& a_items, std::size_t a_gone, std::uint32_t a_generation,
+			RE::ActorHandle a_actor)
 		{
 			if (a_generation != g_generation.load()) {
 				spdlog::info("[undress] result: superseded by a later undress/dress - not judged");
 				return;
 			}
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			// The one who was dressed: the editor may have closed since, and
+			// the edited actor is then the player again.
+			const auto held = a_actor.get();
+			auto*      player = held.get();
 			if (!player) {
 				return;
 			}
@@ -201,14 +248,14 @@ namespace Lifecast::Edit::Undress
 					item.object ? item.object->GetFormID() : 0, name ? name : "", item.kept,
 					item.viaSlot ? "the left-hand slot" : "the engine's pick", now, verdict);
 			}
-			spdlog::info("[undress] result: {} of {} item(s) on as they were, {} not on, {} in the other hand; {} no longer "
+			spdlog::info("[undress] dressed {}: {} of {} item(s) on as they were, {} not on, {} in the other hand; {} no longer "
 						 "in the inventory",
-				ok, a_items.size(), notOn, otherHand, a_gone);
+				EditedActor::Who(player), ok, a_items.size(), notOn, otherHand, a_gone);
 		}
 
 		void DoDress()
 		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			auto* equipManager = RE::ActorEquipManager::GetSingleton();
 			if (!player || !equipManager) {
 				g_worn.clear();
@@ -269,23 +316,23 @@ namespace Lifecast::Edit::Undress
 						continue;
 					}
 					const RE::BGSEquipSlot* slot = kept.left ? leftSlot : nullptr;
-					equipManager->EquipObject(player, kept.object, list, 1, slot);
+					PutOn(equipManager, player, kept.object, list, slot);
 					++(list ? sameList : engineList);
 					asked.push_back({ kept.object, IsHandItem(kept.object) ? (kept.left ? 'L' : 'R') : 'W', slot != nullptr });
 				}
 			}
-			spdlog::info("[undress] re-equipped {} item(s): {} on the list they came off, {} on a list the engine "
+			spdlog::info("[undress] re-equipped {} item(s) of {}: {} on the list they came off, {} on a list the engine "
 						 "picks; {} no longer in the inventory",
-				sameList + engineList, sameList, engineList, gone);
+				sameList + engineList, EditedActor::Who(player), sameList, engineList, gone);
 			g_worn.clear();
 
 			// EquipObject is a request; what the engine did with it is read back
 			// once it has had time to apply.
 			if (!asked.empty()) {
-				std::thread([asked = std::move(asked), gone, generation]() {
+				std::thread([asked = std::move(asked), gone, generation, actor = player->GetHandle()]() {
 					std::this_thread::sleep_for(std::chrono::milliseconds(700));
 					if (auto* tasks = SKSE::GetTaskInterface()) {
-						tasks->AddTask([asked, gone, generation]() { ReportResult(asked, gone, generation); });
+						tasks->AddTask([asked, gone, generation, actor]() { ReportResult(asked, gone, generation, actor); });
 					}
 				}).detach();
 			}
@@ -318,8 +365,14 @@ namespace Lifecast::Edit::Undress
 			// CONTEXT and not what is under comparison (D106): a dressed
 			// "before" beside an undressed "after" compares the clothes. Does
 			// nothing when the comparison is off, which is the common case.
-			Compare::MirrorWorn();
-			Session::RequestRedraw(true);
+			if (EditedActor::IsNpc()) {
+				if (auto* actor = EditedActor::Get()) {
+					ShowWorn(actor);
+				}
+			} else {
+				Compare::MirrorWorn();
+				Session::RequestRedraw(true);
+			}
 			PushUndress("after undress-set");
 		}
 
@@ -340,6 +393,9 @@ namespace Lifecast::Edit::Undress
 		{
 			if (g_on) {
 				DoDress();
+				if (auto* actor = EditedActor::IsNpc() ? EditedActor::Get() : nullptr) {
+					ShowWorn(actor);
+				}
 				spdlog::info("[undress] the RaceSex Menu closed while undressed - dressed back");
 			}
 			g_on = false;

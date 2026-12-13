@@ -5,9 +5,11 @@
 
 #include "Panel/ActorKey.h"
 #include "Panel/Bridge.h"
+#include "Edit/Freeze.h"
 #include "Panel/Panel.h"
 #include "Panel/Smf/DeadKeys.h"
 #include "Panel/Smf/Keys.h"
+#include "Panel/Smf/Mouse.h"
 #include "Panel/Smf/Theme.h"
 #include "Panel/Smf/View.h"
 #include "Panel/Stage.h"
@@ -61,6 +63,8 @@ namespace Lifecast::Panel
 		bool          g_stageFromFrame = false;
 		std::uint32_t g_flips = 0;
 		Smf::Frame    g_last;
+		Smf::OneCursor g_arrow;
+		bool           g_saidArrowAgain = false;
 
 		long long NowMs()
 		{
@@ -81,12 +85,55 @@ namespace Lifecast::Panel
 			a_y = c ? c->GetRuntimeData().cursorPosY : -1.0f;
 		}
 
+		// The game's cursor, brought onto the screen. It stops ON the screen
+		// size (x = width, y = height), one past the last pixel, and the window
+		// boxes end there exclusively: a fast throw to the bottom edge stopped
+		// outside the belt and never flipped (D301).
+		void GameCursorOnScreen(const IG::ImGuiIO* a_io, float& a_x, float& a_y)
+		{
+			MenuCursorAt(a_x, a_y);
+			const float lastX = a_io->DisplaySize.x > 1.0f ? a_io->DisplaySize.x - 1.0f : 0.0f;
+			const float lastY = a_io->DisplaySize.y > 1.0f ? a_io->DisplaySize.y - 1.0f : 0.0f;
+			a_x = std::clamp(a_x, 0.0f, lastX);
+			a_y = std::clamp(a_y, 0.0f, lastY);
+		}
+
+		// The game's arrow is drawn by the Cursor Menu's film, and follows the
+		// input the window holds: one cursor on screen at a time (D448). Game
+		// thread, where the render function runs too.
+		void GameArrow(bool a_hold)
+		{
+			auto* ui = RE::UI::GetSingleton();
+			auto  menu = ui ? ui->GetMenu(RE::CursorMenu::MENU_NAME) : nullptr;
+			auto* film = menu ? menu->uiMovie.get() : nullptr;
+			switch (g_arrow.Step(a_hold, film, [&]() { return film->GetVisible(); }, [&](bool a_on) { film->SetVisible(a_on); })) {
+			case Smf::CursorStep::kHidden:
+				spdlog::info("[smf] the game's cursor: hidden while the window holds the input (read back: drawn {})", film->GetVisible());
+				break;
+			case Smf::CursorStep::kAgain:
+				if (!g_saidArrowAgain) {
+					g_saidArrowAgain = true;
+					spdlog::info("[smf] the game's cursor: the game drew it again - hidden again (said once)");
+				}
+				break;
+			case Smf::CursorStep::kBack:
+				spdlog::info("[smf] the game's cursor: given back (read back: drawn {})", film->GetVisible());
+				break;
+			case Smf::CursorStep::kGone:
+				spdlog::info("[smf] the game's cursor: its menu closed meanwhile - nothing to give back");
+				break;
+			default:
+				break;
+			}
+		}
+
 		void SetBlock(bool a_block)
 		{
 			g_block = a_block;
 			if (g_win) {
 				g_win->BlockUserInput = a_block;
 			}
+			GameArrow(a_block);
 		}
 
 		// Any thread that heard the armed key with the panel focused. The swap
@@ -140,16 +187,7 @@ namespace Lifecast::Panel
 				cx = a_io->MousePos.x;  // the OS cursor, while the window holds the input
 				cy = a_io->MousePos.y;
 			} else {
-				MenuCursorAt(cx, cy);  // RaceMenu's cursor, while the game does
-				// RaceMenu's cursor stops ON the screen size (x = width, y =
-				// height), one past the last pixel, and the window boxes end
-				// there exclusively: a fast throw to the bottom edge stopped
-				// outside the belt and never flipped (D301). Bring it onto the
-				// screen first.
-				const float lastX = a_io->DisplaySize.x > 1.0f ? a_io->DisplaySize.x - 1.0f : 0.0f;
-				const float lastY = a_io->DisplaySize.y > 1.0f ? a_io->DisplaySize.y - 1.0f : 0.0f;
-				cx = std::clamp(cx, 0.0f, lastX);
-				cy = std::clamp(cy, 0.0f, lastY);
+				GameCursorOnScreen(a_io, cx, cy);  // RaceMenu's cursor, while the game does
 			}
 			const Smf::Box* over = g_last.drawn ? g_last.At(cx, cy) : nullptr;
 			const bool      inside = over != nullptr;
@@ -205,6 +243,7 @@ namespace Lifecast::Panel
 			const bool silent = NowMs() - g_inputAtMs.load() > kInputSilentMs;
 			if (silent) {
 				Stage::Tick();
+				Edit::Freeze::Frame();  // an NPC let loose goes on moving
 			}
 			if (silent != g_stageFromFrame) {
 				g_stageFromFrame = silent;
@@ -217,7 +256,13 @@ namespace Lifecast::Panel
 			const bool block = focused && (Smf::Hybrid() ? HybridOwner(io) : true);
 			if (block != g_block) {
 				SetBlock(block);
+			} else if (block) {
+				GameArrow(true);  // the menu may open, or draw it again, meanwhile
 			}
+			float gx = 0.0f;
+			float gy = 0.0f;
+			GameCursorOnScreen(io, gx, gy);
+			Smf::GameCursorOver(!block && g_last.drawn && g_last.At(gx, gy) != nullptr);
 			if (block) {
 				Smf::DeadKeys::Frame(io);
 				const int key = Smf::Keys::ImGuiKeyOf(g_chordDik.load());
@@ -249,6 +294,11 @@ namespace Lifecast::Panel
 			RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_event, RE::BSTEventSource<RE::InputEvent*>*) override
 			{
 				g_inputAtMs = NowMs();
+				// The framework closed the window by itself: its frame, which
+				// gives the cursor back, does not come any more.
+				if (g_arrow.Hiding() && g_win && !g_win->IsOpen) {
+					SetBlock(false);
+				}
 				// D310: under the hybrid form a press outside the view's windows
 				// reaches the game, and the stage's drag is read from here. The
 				// event goes on to RaceMenu as it always did.

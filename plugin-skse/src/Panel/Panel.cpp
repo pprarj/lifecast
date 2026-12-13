@@ -203,8 +203,21 @@ namespace Lifecast::Panel
 				{ "compatible", compatible },
 				{ "visible", g_visible },
 				{ "backend", BackendName() },
+#ifdef LIFECAST_VR
+				// D385: the page hides the controls that only move the camera.
+				{ "vr", true },
+#endif
 			});
 		}
+
+#ifdef LIFECAST_VR
+		// D385: where the first laser presses landed on the page (panel.js
+		// sends the first 40, in VR only). Logged, never acted on.
+		void OnVrClick(const nlohmann::json& a_data)
+		{
+			spdlog::info("[vrclick] {}", a_data.dump());
+		}
+#endif
 
 		// The page says what it drew for the card, read from its own DOM: the
 		// backend's state in the log is the backend's, this is the page's.
@@ -246,11 +259,17 @@ namespace Lifecast::Panel
 	void Init()
 	{
 		Bridge::On("hello", &OnHello);
+#ifdef LIFECAST_VR
+		Bridge::On("vr-click", &OnVrClick);
+#endif
 		Bridge::On("card-state", &OnCardState);
 		// undokeys.js: one line per Ctrl+Z / Ctrl+Y the page received, with
 		// what it did with it (1.5 E5, D283). The bridge already logs every
 		// page message raw; this only keeps the type from being "unknown".
 		Bridge::On("undo-key", [](const nlohmann::json&) {});
+		// pad.js: one line per arrow key or Enter the page received, with what
+		// it did with it (1.8.0 E17). Logged raw by the bridge, as above.
+		Bridge::On("nav-key", [](const nlohmann::json&) {});
 	}
 
 	void OnInputLoaded()
@@ -422,6 +441,7 @@ namespace Lifecast::Panel
 		if (g_backend->Exists()) {
 			return true;
 		}
+		LIFECAST_VR_BEFORE("view create (the backend's browser)");
 		if (!g_backend->Create()) {
 			return false;
 		}
@@ -443,6 +463,10 @@ namespace Lifecast::Panel
 
 		EndCard(*b);
 
+		if (a_visible) {
+			LIFECAST_VR_BEFORE("view shown");
+			LIFECAST_VR_FILM_ENTRIES();
+		}
 		b->SetVisible(a_visible);
 		g_visible = a_visible;
 		LogState(a_visible ? "shown" : "hidden");

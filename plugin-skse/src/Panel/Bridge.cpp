@@ -4,6 +4,7 @@
 #include "Panel/Bridge.h"
 
 #include "Panel/Panel.h"
+#include "Edit/Npc.h"
 
 #include <atomic>
 #include <cstring>
@@ -183,6 +184,17 @@ namespace Lifecast::Panel::Bridge
 					"[bridge] page->dll: type \"{}\" speaks protocol v{}, this DLL speaks v{} - ignored",
 					type, version, kProtocolVersion);
 				Send("error", { { "reason", "protocol" }, { "type", type }, { "expected", kProtocolVersion } });
+				return;
+			}
+
+			// D389: what only the player has is refused over an NPC, whatever
+			// the page shows.
+			if (Edit::Npc::Refuses(type)) {
+				spdlog::info("[bridge] page->dll: \"{}\" refused - the editor is over an NPC", type);
+				// D416: the mode first, so a page that missed it shows the bar
+				// and its way out before it reads the refusal.
+				Edit::Npc::SayStateAgain("a refused message");
+				Send("npc-refused", { { "type", type } });
 				return;
 			}
 

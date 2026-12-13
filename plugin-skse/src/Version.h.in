@@ -15,8 +15,9 @@ namespace Lifecast::Version
 	inline constexpr std::uint32_t kMinor = @PROJECT_VERSION_MINOR@;
 	inline constexpr std::uint32_t kPatch = @PROJECT_VERSION_PATCH@;
 
-	// Human-readable version, e.g. "0.1.0".
-	inline constexpr auto kString = "@PROJECT_VERSION@";
+	// Human-readable version with the development stage, e.g. "1.8.0-e30";
+	// just the version in a release build (D417, CMakeLists.txt).
+	inline constexpr auto kString = "@LIFECAST_VERSION_LABEL@";
 
 	// Name used for the log file (Lifecast.log) and log lines.
 	inline constexpr auto kProjectName = "@PROJECT_NAME@";

@@ -29,6 +29,9 @@
 #include "Edit/Compare.h"
 #include "Edit/FilmSliders.h"
 #include "Edit/Finish.h"
+#include "Edit/Npc.h"
+#include "Edit/NpcProtocol.h"
+#include "Edit/NpcSave.h"
 #include "Edit/Session.h"
 #include "Edit/Freeze.h"
 #include "Edit/Light.h"
@@ -109,19 +112,30 @@ namespace
 			// A freeze must never survive into another game.
 			Lifecast::Edit::Freeze::Release("a game is loading");
 			Lifecast::Edit::Compare::GameChanged();
+			Lifecast::Panel::Stage::GameLoading();
+			if constexpr (Lifecast::Edit::NpcProtocol::kInThisDll) {
+				Lifecast::Edit::NpcSave::BeforeLoad("kPreLoadGame");
+			}
 			break;
 
 		case SKSE::MessagingInterface::kNewGame:
 			Lifecast::Edit::Freeze::Release("a game is loading");
 			Lifecast::Edit::Compare::GameChanged();
+			Lifecast::Panel::Stage::GameLoading();
 			// Without a backend, the player is told once per game session.
 			Lifecast::Panel::OnGameLoaded();
 			Lifecast::Panel::ActorPanel::EnsureInputSinkFirst("kNewGame");
+			if constexpr (Lifecast::Edit::NpcProtocol::kInThisDll) {
+				Lifecast::Edit::NpcSave::AfterLoad("kNewGame");
+			}
 			break;
 
 		case SKSE::MessagingInterface::kPostLoadGame:
 			// SKEE may have lost the skin strings across the load: write them again.
 			Lifecast::Core::ActorSkin::ReapplyAll("kPostLoadGame");
+			if constexpr (Lifecast::Edit::NpcProtocol::kInThisDll) {
+				Lifecast::Edit::NpcSave::AfterLoad("kPostLoadGame");
+			}
 			Lifecast::Panel::OnGameLoaded();
 			Lifecast::Panel::ActorPanel::EnsureInputSinkFirst("kPostLoadGame");
 			break;
@@ -224,6 +238,10 @@ namespace
 			// in the world outside any menu.
 			Lifecast::Panel::ActorPanel::Install();
 
+			// D389: the editor over an NPC - its key, its console command. The
+			// VR DLL only says it is off (D434).
+			Lifecast::Edit::Npc::Install();
+
 			// The side by side: the character as she was, next to the
 			// character as she is being edited.
 			Lifecast::Edit::Compare::Install();
@@ -264,8 +282,14 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
 	spdlog::info("{} v{} loaded.",
 		Lifecast::Version::kProjectName, Lifecast::Version::kString);
+#ifdef LIFECAST_VR
+	Lifecast::Core::VrLog::Runtime(a_skse);
+#endif
 
 	Lifecast::Core::ActorSkin::InstallCosave();
+	if constexpr (Lifecast::Edit::NpcProtocol::kInThisDll) {
+		Lifecast::Edit::NpcSave::InstallCosave();
+	}
 	Lifecast::Core::MeridianLink::Init();
 	Lifecast::Panel::Init();
 

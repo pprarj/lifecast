@@ -522,6 +522,9 @@ namespace Lifecast::Panel
 				g_shown = false;
 				CreateCardView();
 				LogState("created");
+#ifdef LIFECAST_VR
+				MagelightVrPanelScale(Core::Settings::PanelScale(), "view created");
+#endif
 				return true;
 			}
 
@@ -701,4 +704,65 @@ namespace Lifecast::Panel
 		g_cardHtml.assign(reinterpret_cast<const char*>(u8Card.data()), u8Card.size());
 		spdlog::info("[magelight] RegisterMod(\"{}\") at {} -> mod {}; page {}", kModId, a_moment, g_mod, g_html);
 	}
+#ifdef LIFECAST_VR
+	namespace
+	{
+		// Magelight's default width for this view in VR, read in the E20 boot
+		// (Magelight.log: "overlay created for view 1 ... 1.60m wide at
+		// 1.20m"). Used only when the host does not report the width.
+		constexpr float kVrDefaultWidth = 1.60f;
+		float           g_vrBaseWidth = 0.0f;
+
+		std::string Placement(ML::Result a_r, const ML::VRPlacementDesc& a_p)
+		{
+			if (a_r != ML::Result::Ok) {
+				return fmt::format("not read ({})", static_cast<int>(a_r));
+			}
+			return fmt::format("mode {}, width {:.2f} m, distance {:.2f} m, height offset {:.2f} m",
+				static_cast<int>(a_p.mode), a_p.widthMeters, a_p.distanceMeters, a_p.heightOffset);
+		}
+	}
+
+	void MagelightVrPanelScale(double a_scale, const char* a_why)
+	{
+		if (!g_api || !g_view || g_dead || !g_api->GetViewVRPlacement || !g_api->SetViewVRPlacement) {
+			spdlog::info("[vrscale] {}: panel scale {:.2f} - no Magelight view to place", a_why, a_scale);
+			return;
+		}
+		ML::VRPlacementDesc before{};
+		before.size = sizeof(before);
+		const auto rb = g_api->GetViewVRPlacement(g_view, &before);
+		// A width of 0 is "the host's default", and so is a placement never
+		// set: then the mode is the panels' default, LazyFollow (3), and the
+		// distance and height stay 0, which keeps the host's own.
+		const bool placed = rb == ML::Result::Ok && before.widthMeters > 0.0f;
+		if (g_vrBaseWidth <= 0.0f) {
+			g_vrBaseWidth = placed ? before.widthMeters : kVrDefaultWidth;
+			spdlog::info("[vrscale] the panel's width at scale 1 is {:.2f} m ({})", g_vrBaseWidth,
+				placed ? "as the host reported it" : "Magelight's default, measured in E20");
+		}
+		if (std::abs(a_scale - 1.0) < 0.001 && !placed) {
+			spdlog::info("[vrscale] {}: panel scale 1.00 - the host's placement is kept: {}", a_why, Placement(rb, before));
+			return;
+		}
+		ML::VRPlacementDesc next{};
+		next.size = sizeof(next);
+		if (rb == ML::Result::Ok) {
+			next = before;
+			next.size = sizeof(next);
+		}
+		if (!placed) {
+			next.mode = 3;
+		}
+		next.widthMeters = static_cast<float>(g_vrBaseWidth * a_scale);
+		const auto rs = g_api->SetViewVRPlacement(g_view, &next);
+		ML::VRPlacementDesc after{};
+		after.size = sizeof(after);
+		const auto ra = g_api->GetViewVRPlacement(g_view, &after);
+		spdlog::info("[vrscale] {}: panel scale {:.2f} -> width {:.2f} m. Before: {}. SetViewVRPlacement -> {}{}{}. "
+					 "After: {}",
+			a_why, a_scale, next.widthMeters, Placement(rb, before), static_cast<int>(rs),
+			rs == ML::Result::Ok ? "" : " - ", rs == ML::Result::Ok ? "" : LastError(), Placement(ra, after));
+	}
+#endif
 }

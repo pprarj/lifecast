@@ -43,4 +43,13 @@ namespace Lifecast::Panel
 	// kInputLoaded and again from kDataLoaded: the second call only acts if
 	// the first did not register.
 	void MagelightStart(const char* a_moment);
+
+#ifdef LIFECAST_VR
+	// D385, VR only: the panel's size is the overlay's width in metres, not
+	// the page's CSS. Sets the view's VR placement width to the width the
+	// host placed it at (read once, Magelight's default when unread) times
+	// a_scale, the "panelScale" setting, and logs the placement read before
+	// and after. Nothing when there is no Magelight view.
+	void MagelightVrPanelScale(double a_scale, const char* a_why);
+#endif
 }

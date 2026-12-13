@@ -71,6 +71,22 @@ namespace Lifecast::Core::SkeeLink
 	// cast as the readers, and for the same reason.
 	bool WriteBodyMorphs(RE::Actor* a_actor, const std::vector<MorphValue>& a_values, std::size_t& a_written);
 
+	// Every body morph SKEE holds for a_actor erased (ClearMorphs), so that a
+	// table written next is the whole of it. Nothing is redrawn by this.
+	bool ClearBodyMorphs(RE::Actor* a_actor);
+
+	// D427 - one morph of a_actor under one key. A value of 0 takes the entry
+	// off instead of writing a zero. Nothing is redrawn by these three: that is
+	// UpdateBodyMorphs. False when the interface is not there.
+	bool SetBodyMorph(RE::Actor* a_actor, const char* a_name, const char* a_key, float a_value);
+
+	// Every morph a_key wrote on a_actor, and only those (ClearBodyMorphKeys).
+	bool ClearBodyMorphKey(RE::Actor* a_actor, const char* a_key);
+
+	// The body redrawn with the morphs it has, in a task of SKEE's own
+	// (UpdateModelWeight) - what a mod's slider asks for after a write.
+	bool UpdateBodyMorphs(RE::Actor* a_actor);
+
 	// E21.2 - asks SKEE to apply a_actor's morph table to her loaded body:
 	// ApplyBodyMorphs(refr) and then UpdateModelWeight(refr, immediate).
 	// What was called is returned, not what changed on screen.
@@ -100,6 +116,9 @@ namespace Lifecast::Core::SkeeLink
 	bool PresetReady();
 	bool SavePreset(RE::Actor* a_actor, const char* a_file, const char* a_tint);
 	bool LoadPreset(RE::Actor* a_actor, const char* a_file, const char* a_tint);
+	// D380 - the same load, face only (kPresetApplyFace): the route that maps
+	// an NPC's base to the preset and rebuilds its head (Edit/Npc).
+	bool LoadPresetFace(RE::Actor* a_actor, const char* a_file, const char* a_tint);
 
 	// E23 - the node transforms (scale, position, rotation, scale mode) SKEE
 	// holds for a_from, written onto a_to under the SAME node and key, then

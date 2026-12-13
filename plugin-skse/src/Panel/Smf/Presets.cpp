@@ -525,12 +525,14 @@ namespace Lifecast::Panel::Smf::Presets
 				}
 				Rect("pr:guard-rename");
 				IG::SetItemTooltip("Keeps the existing preset and saves under a free name");
-				IG::SameLine();
-				if (IG::Button("RaceMenu##preset-guard")) {
-					Send("show-racemenu", { { "for", "presets" } });
+				if (!Common::NpcMode()) {  // RaceMenu's own page saves the player
+					IG::SameLine();
+					if (IG::Button("RaceMenu##preset-guard")) {
+						Send("show-racemenu", { { "for", "presets" } });
+					}
+					Rect("pr:guard-racemenu");
+					IG::SetItemTooltip("Opens RaceMenu, whose own save replaces the file (F4 comes back)");
 				}
-				Rect("pr:guard-racemenu");
-				IG::SetItemTooltip("Opens RaceMenu, whose own save replaces the file (F4 comes back)");
 				BoxEnd();
 			}
 			if (g_previewShown) {
@@ -791,7 +793,7 @@ namespace Lifecast::Panel::Smf::Presets
 
 	void DrawSection()
 	{
-		if (g_portraits) {
+		if (g_portraits && !Common::NpcMode()) {
 			Common::Chip("Presets###pr-tab-presets", true);
 			Rect("pr:tab-presets");
 			IG::SameLine(0.0f, Theme::Px(4.0f));

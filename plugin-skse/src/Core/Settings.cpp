@@ -5,6 +5,9 @@
 
 #include "Panel/ActorProtocol.h"
 #include "Panel/Bridge.h"
+#ifdef LIFECAST_VR
+#	include "Panel/MagelightBackend.h"
+#endif
 
 #include <fstream>
 #include <sstream>
@@ -75,6 +78,9 @@ namespace Lifecast::Core::Settings
 			return a_value.is_string() && (a_value == "all" || a_value == "hybrid");
 		}
 
+		// D389: the NPC editor's key, F11 by default.
+		constexpr std::int64_t kDefaultNpcKey = 0x57;
+
 		// The actor panel's open key (1.7 E9): a DirectInput scan code, F10 by
 		// default, never one the editor owns.
 		bool IsActorPanelKey(const json& a_value)
@@ -88,7 +94,13 @@ namespace Lifecast::Core::Settings
 			return a_value.is_number_integer() && Panel::ActorProtocol::ValidModifiers(a_value.get<std::int64_t>());
 		}
 
-		const std::array<Key, 7> kKeys{ {
+		// The VR DLL has no editor over an NPC (D434), so it knows no key for one.
+#ifdef LIFECAST_VR
+		constexpr std::size_t kKeyCount = 7;
+#else
+		constexpr std::size_t kKeyCount = 9;
+#endif
+		const std::array<Key, kKeyCount> kKeys{ {
 			{ "presetsSort", "name", &IsSortOrder },
 			{ "panelScale", 1.0, &IsPanelScale },
 			{ "sectionsOpen", json::object(), &IsSectionsOpen },
@@ -96,12 +108,17 @@ namespace Lifecast::Core::Settings
 			{ "smfInput", "hybrid", &IsSmfInput },
 			{ "actorPanelKey", Panel::ActorProtocol::kDefaultOpenKey, &IsActorPanelKey },
 			{ "actorPanelModifiers", 0, &IsActorPanelModifiers },
+#ifndef LIFECAST_VR
+			{ "npcEditorKey", kDefaultNpcKey, &IsActorPanelKey },
+			{ "npcEditorModifiers", 0, &IsActorPanelModifiers },
+#endif
 		} };
 
 		// The two keys that only mean something together.
 		bool IsOpenKeyPart(const std::string& a_name)
 		{
-			return a_name == "actorPanelKey" || a_name == "actorPanelModifiers";
+			return a_name == "actorPanelKey" || a_name == "actorPanelModifiers" || a_name == "npcEditorKey" ||
+			       a_name == "npcEditorModifiers";
 		}
 
 		json g_values = json::object();
@@ -177,6 +194,25 @@ namespace Lifecast::Core::Settings
 				g_values["actorPanelKey"] = Panel::ActorProtocol::kDefaultOpenKey;
 				g_values["actorPanelModifiers"] = 0;
 			}
+#ifndef LIFECAST_VR
+			// D389: the NPC editor's pair, judged the same way, and never the
+			// actor panel's pair (one key, two panels).
+			{
+				const auto k = g_values["npcEditorKey"].get<std::int64_t>();
+				const auto m = g_values["npcEditorModifiers"].get<std::int64_t>();
+				const auto r = Panel::ActorProtocol::JudgeKey(k, m);
+				const bool clash = k == g_values["actorPanelKey"].get<std::int64_t>() &&
+				                   m == g_values["actorPanelModifiers"].get<std::int64_t>();
+				if (r != Panel::ActorProtocol::KeyRefusal::kNone || clash) {
+					spdlog::warn("[settings] npcEditorKey {} with npcEditorModifiers {} is not accepted ({}) - F11 is used", k, m,
+						clash ? "the actor panel's key" : Panel::ActorProtocol::WhyKey(r));
+					g_values["npcEditorKey"] = kDefaultNpcKey;
+					const bool f11Taken = g_values["actorPanelKey"].get<std::int64_t>() == kDefaultNpcKey &&
+					                      g_values["actorPanelModifiers"].get<std::int64_t>() == 0;
+					g_values["npcEditorModifiers"] = f11Taken ? Panel::ActorProtocol::kShift : 0;
+				}
+			}
+#endif
 			for (const auto& [name, value] : file.items()) {
 				if (name != "version" && !Find(name)) {
 					spdlog::info("[settings] {} is not a key this version knows - ignored", name);
@@ -246,7 +282,7 @@ namespace Lifecast::Core::Settings
 				return;
 			}
 			if (IsOpenKeyPart(name)) {
-				spdlog::warn("[settings] {} is set together with its pair (actor-key-set), not by settings-set - refused", name);
+				spdlog::warn("[settings] {} is set together with its pair (actor-key-set, npc-key-set), not by settings-set - refused", name);
 				Send();
 				return;
 			}
@@ -264,6 +300,12 @@ namespace Lifecast::Core::Settings
 			g_values[name] = value;
 			Write();
 			Send();
+#ifdef LIFECAST_VR
+			// D385: in VR the size is the overlay's width (Panel/MagelightBackend.h).
+			if (name == "panelScale") {
+				Panel::MagelightVrPanelScale(value.get<double>(), "settings-set");
+			}
+#endif
 		}
 
 		bool g_installed = false;
@@ -312,12 +354,35 @@ namespace Lifecast::Core::Settings
 		return it != g_values.end() && IsActorPanelModifiers(*it) ? it->get<int>() : 0;
 	}
 
+	int NpcEditorKey()
+	{
+		const auto it = g_values.find("npcEditorKey");
+		return it != g_values.end() && IsActorPanelKey(*it) ? it->get<int>() : static_cast<int>(kDefaultNpcKey);
+	}
+
+	int NpcEditorModifiers()
+	{
+		const auto it = g_values.find("npcEditorModifiers");
+		return it != g_values.end() && IsActorPanelModifiers(*it) ? it->get<int>() : 0;
+	}
+
 	bool SetActorPanelKey(int a_dik, int a_modifiers)
 	{
 		spdlog::info("[settings] actorPanelKey: {} -> {}, actorPanelModifiers: {} -> {}", ActorPanelKey(), a_dik, ActorPanelModifiers(),
 			a_modifiers);
 		g_values["actorPanelKey"] = a_dik;
 		g_values["actorPanelModifiers"] = a_modifiers;
+		const bool written = Write();
+		Send();
+		return written;
+	}
+
+	bool SetNpcEditorKey(int a_dik, int a_modifiers)
+	{
+		spdlog::info("[settings] npcEditorKey: {} -> {}, npcEditorModifiers: {} -> {}", NpcEditorKey(), a_dik, NpcEditorModifiers(),
+			a_modifiers);
+		g_values["npcEditorKey"] = a_dik;
+		g_values["npcEditorModifiers"] = a_modifiers;
 		const bool written = Write();
 		Send();
 		return written;

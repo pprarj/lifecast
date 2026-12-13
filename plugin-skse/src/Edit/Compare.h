@@ -130,4 +130,7 @@ namespace Lifecast::Edit::Compare
 	void GameChanged();
 
 	void MirrorWorn();
+
+	// Whether this is a figure of this module: in use, waiting or on its way out.
+	bool IsFigure(const RE::TESObjectREFR* a_ref);
 }

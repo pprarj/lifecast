@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Edit/RacePresets.h"
+#include "Edit/EditedActor.h"
 
 #include "Edit/Session.h"
 #include "Edit/Tints.h"
@@ -40,11 +41,7 @@ namespace Lifecast::Edit::RacePresets
 
 		std::uint32_t g_applied = 0;
 
-		RE::TESNPC* Npc()
-		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
-			return player ? player->GetActorBase() : nullptr;
-		}
+		RE::TESNPC* Npc() { return EditedActor::Base(); }
 
 		RaceFace* RaceFaceOf(RE::TESNPC* a_npc)
 		{
@@ -220,7 +217,7 @@ namespace Lifecast::Edit::RacePresets
 			}
 			spdlog::info("[race-presets]   {} tintlayers: n={}{}", a_tag, count, layers);
 			if (a_player) {
-				auto*       player = RE::PlayerCharacter::GetSingleton();
+				auto*       player = EditedActor::AsPlayer();
 				auto*       list = Tints::PlayerTintList(player);
 				std::string masks;
 				int         lit = 0;

@@ -4,6 +4,7 @@
 #include "Edit/Light.h"
 
 #include "Core/RaceMenuSync.h"
+#include "Edit/EditedActor.h"
 #include "Edit/Session.h"
 #include "Panel/Bridge.h"
 
@@ -31,6 +32,13 @@ namespace Lifecast::Edit::Light
 			}
 			if (!a_data.is_object() || !a_data.contains("on") || !a_data["on"].is_boolean()) {
 				spdlog::warn("[light] light-set without a boolean \"on\" - ignored");
+				return;
+			}
+			// D404: RaceMenu's light is the player's; over an NPC the button is
+			// not drawn, and a request that still arrives does nothing.
+			if (EditedActor::IsNpc()) {
+				spdlog::warn("[light] light-set over an NPC - refused (D404)");
+				PushLight("refused over an NPC");
 				return;
 			}
 			g_on = a_data["on"].get<bool>();

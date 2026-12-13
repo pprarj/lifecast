@@ -201,6 +201,36 @@ namespace Lifecast::Panel::Smf::Skin
 			std::string       before;  // the colour when the hand took a row (History)
 		};
 
+		// The arrow keys over the slider just drawn (the mouse on it, no field
+		// taking typing, the slider not held): -1, 1, or 0 - as DrawRow's
+		// (1.8.0 E17, E23).
+		int HoverDir(bool a_held)
+		{
+			if (a_held || !IG::IsItemHovered()) {
+				return 0;
+			}
+			const auto* io = IG::GetIO();
+			if (!io || io->WantTextInput || io->KeyCtrl || io->KeyAlt) {
+				return 0;
+			}
+			int dir = 0;
+			if (IG::IsKeyPressed(IG::ImGuiKey_LeftArrow)) {
+				dir = -1;
+			} else if (IG::IsKeyPressed(IG::ImGuiKey_RightArrow)) {
+				dir = 1;
+			}
+			if (dir != 0) {
+				Common::ArrowUsed();
+			}
+			return dir;
+		}
+
+		// The width the > and its spacing take off a slider (DrawRow's).
+		float ArrowWidth()
+		{
+			return IG::GetFrameHeight() + IG::GetStyle()->ItemSpacing.x;
+		}
+
 		// True when a send is due; a_final says whether it is the last of a drag.
 		bool ColorRows(const std::string& a_rect, ColorEd& a_e, bool& a_final)
 		{
@@ -217,7 +247,14 @@ namespace Lifecast::Panel::Smf::Skin
 				IG::AlignTextToFramePadding();
 				IG::TextUnformatted(kNames[c]);
 				IG::SameLine(Theme::Px(80.0f), -1.0f);
-				IG::SetNextItemWidth(-1.0f);
+				// < slider > (1.8.0 E23): one per press, as tints.js colorRow.
+				int press = 0;
+				if (IG::ArrowButton("##down", IG::ImGuiDir_Left)) {
+					press = -1;
+				}
+				Rect(fmt::format("{}:{}:down", a_rect, kKeys[c]));
+				IG::SameLine();
+				IG::SetNextItemWidth(-ArrowWidth());
 				int v = a_e.rgb[c];
 				if (IG::SliderInt("##c", &v, 0, 255, "%d")) {
 					a_e.rgb[c] = v;
@@ -235,7 +272,26 @@ namespace Lifecast::Panel::Smf::Skin
 					send = true;
 					a_final = true;
 				}
-				any = any || IG::IsItemActive();
+				const bool held = IG::IsItemActive();
+				any = any || held;
+				if (const int key = HoverDir(held); key != 0) {
+					press = key;
+				}
+				IG::SameLine();
+				if (IG::ArrowButton("##up", IG::ImGuiDir_Right)) {
+					press = 1;
+				}
+				Rect(fmt::format("{}:{}:up", a_rect, kKeys[c]));
+				if (press != 0 && !held) {
+					const int nv = (std::clamp)(a_e.rgb[c] + press, 0, 255);
+					if (nv != a_e.rgb[c]) {
+						// One press is one final send and one history entry.
+						a_e.before = was;
+						a_e.rgb[c] = nv;
+						send = true;
+						a_final = true;
+					}
+				}
 				IG::PopID();
 			}
 			a_e.active = any;
@@ -281,7 +337,16 @@ namespace Lifecast::Panel::Smf::Skin
 			IG::AlignTextToFramePadding();
 			IG::TextUnformatted(a_label);
 			IG::SameLine(Theme::Px(80.0f), -1.0f);
-			IG::SetNextItemWidth(-1.0f);
+			// < slider > (1.8.0 E23): five per press, as the page's Intensity
+			// and Glow rows (tints.js, overlays.js).
+			constexpr int kPress = 5;
+			int           press = 0;
+			if (IG::ArrowButton("##down", IG::ImGuiDir_Left)) {
+				press = -1;
+			}
+			Rect(a_rect + ":down");
+			IG::SameLine();
+			IG::SetNextItemWidth(-ArrowWidth());
 			int       v = a_p.v;
 			const int was = a_p.v;
 			if (IG::SliderInt("##p", &v, 0, 100, "%d%%")) {
@@ -301,6 +366,23 @@ namespace Lifecast::Panel::Smf::Skin
 				a_final = true;
 			}
 			a_p.active = IG::IsItemActive();
+			if (const int key = HoverDir(a_p.active); key != 0) {
+				press = key;
+			}
+			IG::SameLine();
+			if (IG::ArrowButton("##up", IG::ImGuiDir_Right)) {
+				press = 1;
+			}
+			Rect(a_rect + ":up");
+			if (press != 0 && !a_p.active) {
+				const int nv = (std::clamp)(a_p.v + press * kPress, 0, 100);
+				if (nv != a_p.v) {
+					a_p.before = was;
+					a_p.v = nv;
+					send = true;
+					a_final = true;
+				}
+			}
 			IG::PopID();
 			return send;
 		}

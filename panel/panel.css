@@ -185,7 +185,7 @@ body {
 
 .belt-count {
   margin-left: calc(5px * var(--panel-scale));
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   font-weight: 400;
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
@@ -237,7 +237,7 @@ body {
   box-sizing: border-box;
   width: calc(30px * var(--panel-scale));
   padding: calc(2px * var(--panel-scale)) 0;
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
 }
 
 .belt-arrow[hidden] {
@@ -416,7 +416,7 @@ html[data-belt-region] #sections > .group-heading {
 }
 
 .versions {
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   color: var(--text-dim);
 }
 
@@ -503,6 +503,23 @@ select.panel-button option {
   gap: calc(6px * var(--panel-scale));
   padding: 0 calc(var(--gap) * 1.5);
   border-bottom: 1px solid var(--panel-border);
+}
+
+/* The hint inside an empty field (Search sliders, Name, Search this list):
+   the page's dim text, not the browser's grey (1.8.0 E17). Over the field on
+   the panel's background it is 6.2:1 with the game's picture white behind
+   the panel and 7.4:1 with it black (WCAG ratio; the browser's #757575 was
+   3.1:1). opacity: 1 because some engines dim the hint again on top of its
+   colour. Two rules, not one list: an engine that does not know one of the
+   two selectors drops the whole rule it is in. */
+::placeholder {
+  color: var(--text-dim);
+  opacity: 1;
+}
+
+::-webkit-input-placeholder {
+  color: var(--text-dim);
+  opacity: 1;
 }
 
 /* Hidden, not disabled, while no category is open: the field cannot be used
@@ -757,18 +774,18 @@ html[data-belt-all] .section.is-flat .slider-track {
   grid-column: auto;
 }
 
+/* The line also holds the < and > of the single regions (D382). A number
+   never reaches the cap; it is there for the rows whose value is a texture's
+   name, which would otherwise leave the bar next to nothing. */
 html[data-belt-all] .section.is-flat .slider-value {
   grid-area: value;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   min-width: 3.5em;
+  max-width: 7.5em;
   text-align: right;
-}
-
-/* The reference list has no step arrows; they stay in the single regions. */
-html[data-belt-all] .section.is-flat .step-button {
-  display: none;
 }
 
 html[data-belt-all] .section.is-flat .swatch-chip {
@@ -819,6 +836,8 @@ html[data-belt-all] #sections .all-line-head {
 
 html[data-belt-all] #sections .all-line-slider {
   flex: 0 0 60%;
+  /* The gap the other lines have after the name, so the arrows line up. */
+  padding-left: calc(8px * var(--panel-scale));
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas: "track value";
 }
@@ -886,7 +905,7 @@ html[data-belt-all] #sections .all-line-slider .slider-name {
 }
 
 .picker-hex {
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   opacity: 0.7;
 }
 
@@ -897,8 +916,8 @@ html[data-belt-all] #sections .all-line-slider .slider-name {
   margin-left: calc(6px * var(--panel-scale));
   padding: 0 calc(6px * var(--panel-scale));
   font: inherit;
-  font-size: calc(10px * var(--panel-scale));
-  line-height: calc(14px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
+  line-height: calc(16px * var(--panel-scale));
   color: var(--text-dim);
   background: var(--field-bg);
   border: 1px solid var(--panel-border);
@@ -938,7 +957,7 @@ html[data-belt-all] #sections .all-line-slider .slider-name {
 .listpop-origin {
   padding: 1px calc(6px * var(--panel-scale));
   font: inherit;
-  font-size: calc(10.5px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   color: var(--text-dim);
   background: var(--field-bg);
   border: 1px solid var(--panel-border);
@@ -952,7 +971,7 @@ html[data-belt-all] #sections .all-line-slider .slider-name {
 }
 
 .listpop-count {
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   color: var(--text-dim);
 }
 
@@ -1018,7 +1037,7 @@ html[data-belt-all] #sections .all-line-slider .slider-name {
   grid-column: 1 / -1;
   min-height: 1.2em;
   margin-top: -4px;
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   color: var(--text-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -1179,7 +1198,7 @@ html[data-belt-region] .section.is-region .preset-list {
 
 .preset-date {
   flex: none;
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
@@ -1349,7 +1368,7 @@ html[data-belt-open] .control-bar {
 }
 
 .control-note {
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   color: var(--text-dim);
 }
 
@@ -1428,7 +1447,7 @@ html[data-belt-open] .stage {
 .stage-tuning-reset {
   width: 100%;
   padding: 1px 0;
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
 }
 
 .stage-tuning-reset-all {
@@ -1439,7 +1458,7 @@ html[data-belt-open] .stage {
 .stage-tuning-said {
   display: block;
   margin-top: calc(2px * var(--panel-scale));
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   line-height: 1.3;
   color: var(--text-dim);
   white-space: normal;
@@ -1683,13 +1702,13 @@ html.card-mode body > *:not(#back-card) {
   min-height: calc(120px * var(--panel-scale));
   resize: vertical;
   font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: calc(11.5px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   white-space: pre;
   margin: calc(4px * var(--panel-scale)) 0;
 }
 
 .likeness-head {
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 1px;
@@ -1705,5 +1724,91 @@ html.card-mode body > *:not(#back-card) {
 .likeness-line .likeness-next {
   margin-left: calc(6px * var(--panel-scale));
   padding: calc(1px * var(--panel-scale)) calc(8px * var(--panel-scale));
-  font-size: calc(11px * var(--panel-scale));
+  font-size: calc(12px * var(--panel-scale));
+}
+
+/* ---- the editor over an NPC (D389, npc.js) ---------------------------- */
+
+body.npc-mode #to-racemenu,
+body.npc-mode #finish-name,
+body.npc-mode #finish-button,
+body.npc-mode #finish-note,
+body.npc-mode .finish-row,
+body.npc-mode .npc-hidden,
+body.npc-mode .panel-footer [data-cat="Likeness"],
+body.npc-mode #quick-likeness,
+body.npc-mode #quick-sculpt,
+body.npc-mode #stage-note {
+  display: none !important;
+}
+
+.slider.is-locked {
+  opacity: 0.45;
+}
+
+.slider.is-locked .slider-value {
+  pointer-events: none;
+}
+
+/* D416: the bar is a child of the toolbar, where the name and the player's
+   Finish were, so the belt places it as it places them, wide or narrow. One
+   row; the notes float above the belt, as the finish note does. */
+.npc-bar {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--panel-scale));
+}
+
+.npc-bar[hidden] {
+  display: none;
+}
+
+.npc-who {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.npc-buttons {
+  flex: none;
+  display: flex;
+  gap: calc(6px * var(--panel-scale));
+}
+
+.npc-notes {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--gap) * 1.5);
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--panel-scale));
+  max-width: calc(460px * var(--panel-scale));
+  pointer-events: none;
+}
+
+.npc-notice,
+.npc-note {
+  margin: 0;
+  padding: calc(4px * var(--panel-scale)) calc(8px * var(--panel-scale));
+  width: max-content;
+  max-width: 100%;
+  font-size: calc(12px * var(--panel-scale));
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: calc(4px * var(--panel-scale));
+}
+
+.npc-notice[hidden],
+.npc-note[hidden] {
+  display: none;
+}
+
+.npc-notice {
+  color: #e8c47a;
 }

@@ -3,6 +3,13 @@
 
 #include "Edit/FilmSliders.h"
 
+#include "Core/SkeeLink.h"
+#include "Edit/EditedActor.h"
+#include "Edit/FilmRows.h"
+#include "Edit/NpcBody.h"
+#include "Edit/NpcKeep.h"
+#include "Edit/NpcShape.h"
+#include "Edit/NpcSliders.h"
 #include "Edit/Session.h"
 #include "Panel/Bridge.h"
 #include "Panel/Panel.h"
@@ -59,6 +66,8 @@ namespace Lifecast::Edit::FilmSliders
 			double        value = 0;
 			bool          hasValue = false;
 			std::uint32_t at = 0;  // index in _entryList when last read
+			int           rep = 1;  // which of the rows with this text and callback (FilmRows.h)
+			NpcShape::Route route;  // what it writes, over an NPC (D427)
 		};
 
 		// Everything below is touched on the UI thread only, except where a
@@ -72,12 +81,23 @@ namespace Lifecast::Edit::FilmSliders
 
 		struct Pending
 		{
-			double value = 0;
-			bool   final = false;
+			std::string k;
+			double      value = 0;
+			bool        final = false;
+			bool        back = false;  // from the history, not from the hand
 		};
-		std::mutex                                g_lock;
-		std::map<std::string, Pending>            g_pending;
-		bool                                      g_queued = false;
+		// Over the player one value per slider, the last. Over an NPC in the
+		// order they came: an undo of several steps is several values at once,
+		// and a "Reset" among them counts on it; a drag's stream is still one.
+		std::mutex           g_lock;
+		std::vector<Pending> g_pending;
+		bool                 g_queued = false;
+
+		// Over an NPC: the value the gesture under way started from, the "Reset"
+		// row's own history, and the mod tabs already said to be unknown.
+		std::unordered_map<std::string, float>  g_from;
+		NpcShape::ResetTrail<NpcBody::Values>   g_reset;
+		std::set<std::string>                   g_unknown;
 
 		// Per key: when the mod event was last sent, and how many values the
 		// gesture has had, so a drag logs its first value and its last.
@@ -251,6 +271,274 @@ namespace Lifecast::Edit::FilmSliders
 			return { { "ready", g_ready }, { "tabs", std::move(tabs) }, { "sliders", std::move(sliders) } };
 		}
 
+		// ---- over an NPC (D389, D427) ----
+
+		// The keyed tabs, in the list's shape: over an NPC which tabs there are
+		// decides which rows are made, and a mod that adds sliders for one sex
+		// only has its tab there without a single one.
+		std::size_t MixTabs(std::size_t a_shape, const std::vector<Tab>& a_tabs)
+		{
+			for (const auto& t : a_tabs) {
+				if (!t.key.empty()) {
+					a_shape = Mix(a_shape, t.key);
+				}
+			}
+			return a_shape;
+		}
+
+		// What the NPC holds now, each part read once.
+		class NpcNow
+		{
+		public:
+			RE::Actor*  actor = EditedActor::Get();
+			RE::TESNPC* base = EditedActor::Base();
+
+			float Scale(const char* a_node)
+			{
+				if (!_scales) {
+					_scales = NpcBody::Scales(actor, base, NpcShape::kScaleKey);
+				}
+				const auto it = _scales->find(a_node);
+				return it != _scales->end() ? it->second : 1.0f;
+			}
+
+			float Morph(const char* a_key, const char* a_name)
+			{
+				auto& m = _morphs[a_key];
+				if (!m) {
+					m = NpcBody::Morphs(actor, a_key);
+				}
+				const auto it = m->find(a_name);
+				return it != m->end() ? it->second : 0.0f;
+			}
+
+			// False when the NPC has no such value (no face data).
+			bool Of(const Entry& a_x, double& a_out)
+			{
+				switch (a_x.route.to) {
+				case NpcShape::To::kFace:
+					if (const int m = NpcSliders::MorphIndex(a_x.text); m >= 0 && base && base->faceData) {
+						const float v = base->faceData->morphs[m];
+						a_out = NpcKeep::ValidMorph(v) ? v : 0.0f;  // a base without face data holds the largest float (D392)
+						return true;
+					}
+					return false;
+				case NpcShape::To::kScale:
+					a_out = Scale(a_x.route.name);
+					return true;
+				case NpcShape::To::kMorph:
+					a_out = Morph(a_x.route.key, a_x.route.name);
+					return true;
+				case NpcShape::To::kReset:
+					a_out = g_reset.At();
+					return true;
+				}
+				return false;
+			}
+
+		private:
+			std::optional<NpcBody::Values>                                  _scales;
+			std::unordered_map<std::string, std::optional<NpcBody::Values>> _morphs;
+		};
+
+		// The rows over an NPC: of the film's list only the game's face morphs;
+		// its body rows come from what the DLL knows how to write (NpcShape), in
+		// the film's own tabs. The film's positions are the player's, so every
+		// value is read from the NPC. Only tabs that hold a row are kept.
+		void NpcList(RE::GFxMovieView* a_movie, std::vector<Tab>& a_tabs, std::vector<Entry>& a_entries,
+			std::unordered_map<std::string, size_t>& a_byKey)
+		{
+			NpcNow             now;
+			const bool         female = now.base && now.base->GetSex() == RE::SEX::kFemale;
+			const std::size_t  listed = a_entries.size();
+			std::vector<Entry> kept;
+			std::string        names;
+			for (auto& x : a_entries) {
+				if (NpcSliders::Keeps(x.kind, x.k, x.text)) {
+					x.route = {};
+					names += fmt::format("{}'{}'", names.empty() ? "" : ", ", x.text);
+					kept.push_back(std::move(x));
+				}
+			}
+			const std::size_t face = kept.size();
+
+			std::vector<NpcShape::Row> rows;
+			std::size_t                scales = 0;
+			std::string                bodyTab;
+			for (const auto& t : a_tabs) {
+				if (t.key.empty()) {
+					continue;
+				}
+				if (t.key == NpcShape::kScaleTab) {
+					NpcShape::AddScales(
+						rows, female, [&](const char* a_node) { return NpcBody::HasNode(now.actor, a_node); },
+						[&](const char* a_node) { return now.Scale(a_node); });
+					scales = rows.size();
+				} else if (const auto* known = NpcShape::TabOf(t.key, t.text)) {
+					const auto before = rows.size();
+					NpcShape::AddMorphs(rows, *known, female, [&](const char* a_name) { return now.Morph(known->morphKey, a_name); });
+					if (rows.size() > before) {
+						bodyTab += fmt::format("{}\"{}\"", bodyTab.empty() ? " in " : ", ", t.label);
+					}
+				} else if (g_unknown.insert(t.key).second) {
+					spdlog::info("[sliders] NPC mode: tab \"{}\" ({}) is not known here - hidden", t.label, t.key);
+				}
+			}
+			std::string set;
+			for (auto& r : rows) {
+				Entry x;
+				x.cb = std::move(r.callback);
+				x.text = std::move(r.text);
+				x.k = x.text + "|" + x.cb;
+				x.label = Label(a_movie, x.text);
+				x.kind = "plugin";
+				x.tab = r.tab;
+				x.tabCount = 1;
+				// Rounded: 0.01f as a double is not 0.01, and the page snaps to it.
+				x.min = std::round(r.min * 100.0) / 100.0;
+				x.max = std::round(r.max * 100.0) / 100.0;
+				x.step = std::round(r.step * 100.0) / 100.0;
+				x.route = r.route;
+				if (r.route.to != NpcShape::To::kReset && !NpcShape::IsNeutral(r.route.to, r.value)) {
+					set += fmt::format("{}\"{}\" {:.3f}", set.empty() ? "" : ", ", r.route.name, r.value);
+				}
+				kept.push_back(std::move(x));
+			}
+
+			std::set<std::string> used;
+			a_byKey.clear();
+			for (std::size_t i = 0; i < kept.size(); ++i) {
+				auto& x = kept[i];
+				x.hasValue = now.Of(x, x.value);
+				used.insert(x.tab);
+				a_byKey.emplace(x.k, i);
+			}
+			std::erase_if(a_tabs, [&](const Tab& t) { return !used.contains(t.id); });
+
+			spdlog::info("[sliders] NPC mode: {} of {} entries of the film kept (face), scales {}, body morphs {}{}, values of {}; set: {}",
+				face, listed, scales, rows.size() - scales, bodyTab, EditedActor::Who(now.actor), set.empty() ? std::string("none") : set);
+			spdlog::info("[sliders] NPC mode kept: {}", names.empty() ? std::string("none") : names);
+			a_entries = std::move(kept);
+		}
+
+		// Every row read again from the NPC; what moved goes to the page. A
+		// preset, OBody and "Reset" change values no row sent. Returns how many.
+		int NpcReread(const char* a_why)
+		{
+			NpcNow now;
+			json   values = json::object();
+			int    moved = 0;
+			for (auto& x : g_entries) {
+				if (const auto it = g_sent.find(x.k); it != g_sent.end() && it->second.second > 0) {
+					continue;  // under the hand: its last value may not be written yet
+				}
+				double     v = 0;
+				const bool has = now.Of(x, v);
+				if (has != x.hasValue || (has && std::abs(v - x.value) > 1e-6)) {
+					x.hasValue = has;
+					x.value = v;
+					values[x.k] = ValueOf(x);
+					++moved;
+				}
+			}
+			if (moved > 0) {
+				spdlog::info("[sliders] NPC values read again ({}): {} moved on {}", a_why, moved, EditedActor::Who(now.actor));
+				Panel::Bridge::Send("slider-values", { { "values", std::move(values) } });
+			}
+			return moved;
+		}
+
+		// The mod's own "Reset", and the history walking over it.
+		void NpcReset(Entry& a_x, RE::Actor* a_actor, double a_value, bool a_back)
+		{
+			using Act = NpcShape::ResetTrail<NpcBody::Values>::Act;
+			const char* key = a_x.route.key;
+			switch (g_reset.Take(static_cast<float>(a_value), a_back)) {
+			case Act::kClear: {
+				std::size_t others = 0;
+				auto        was = NpcBody::Morphs(a_actor, key, &others);
+				const auto  n = was.size();
+				if (Core::SkeeLink::ClearBodyMorphKey(a_actor, key)) {
+					Core::SkeeLink::UpdateBodyMorphs(a_actor);
+					g_reset.Cleared(std::move(was));
+					spdlog::info("[sliders] NPC reset key {} on {}: {} cleared, {} of other keys kept", key, EditedActor::Who(a_actor), n, others);
+				}
+				break;
+			}
+			case Act::kRestore:
+				for (const auto& [name, v] : g_reset.Taken()) {
+					Core::SkeeLink::SetBodyMorph(a_actor, name.c_str(), key, v);
+				}
+				Core::SkeeLink::UpdateBodyMorphs(a_actor);
+				spdlog::info("[sliders] NPC reset undone key {} on {}: {} put back", key, EditedActor::Who(a_actor), g_reset.Taken().size());
+				break;
+			case Act::kNothing:
+				break;
+			}
+			a_x.value = g_reset.At();
+			a_x.hasValue = true;
+			Panel::Bridge::Send("slider-values", { { "values", { { a_x.k, ValueOf(a_x) } } } });
+			NpcReread("after Reset");
+		}
+
+		// D427: a node's scale or a body morph, written under the key of the mod
+		// the slider belongs to. The face is not rebuilt for it (D392).
+		void NpcWrite(Entry& a_x, double a_value, bool a_final, bool a_back)
+		{
+			auto* actor = EditedActor::Get();
+			auto* base = EditedActor::Base();
+			if (!actor || !base) {
+				spdlog::warn("[sliders] set '{}' over an NPC: the character is gone - nothing written", a_x.k);
+				return;
+			}
+			const auto& r = a_x.route;
+			if (r.to == NpcShape::To::kReset) {
+				if (a_final) {
+					++g_counts.sets;
+					NpcReset(a_x, actor, a_value, a_back);
+				}
+				return;
+			}
+
+			const bool scale = r.to == NpcShape::To::kScale;
+			const auto held = [&]() { return scale ? NpcBody::Scales(actor, base, r.key) : NpcBody::Morphs(actor, r.key); };
+			float      v = NpcShape::Held(static_cast<float>(a_value), static_cast<float>(a_x.min), static_cast<float>(a_x.max));
+			if (NpcShape::IsNeutral(r.to, v)) {
+				v = NpcShape::Neutral(r.to);
+			}
+
+			// The same gap a mod's script gets over the player: the body is
+			// redrawn by each one. The value that ends the gesture always goes.
+			const auto now = Clock::now();
+			auto&      sent = g_sent[a_x.k];
+			const int  step = ++sent.second;
+			if (step == 1) {
+				const auto was = held();
+				const auto it = was.find(r.name);
+				g_from[a_x.k] = it != was.end() ? it->second : NpcShape::Neutral(r.to);
+			}
+			a_x.value = v;
+			a_x.hasValue = true;
+			if (!a_final && step > 1 && now - sent.first < kEventGap) {
+				return;
+			}
+			sent.first = now;
+			const bool written = scale ? NpcBody::SetScale(actor, base, r.name, r.key, v, a_final) :
+			                             Core::SkeeLink::SetBodyMorph(actor, r.name, r.key, v) && Core::SkeeLink::UpdateBodyMorphs(actor);
+			++g_counts.sets;
+			if (!a_final) {
+				return;
+			}
+			sent.second = 0;
+			const auto after = held();
+			const auto it = after.find(r.name);
+			spdlog::info("[sliders] NPC {} \"{}\" key {} on {}: {:.3f} -> {:.3f}, RaceMenu holds {}{}", scale ? "scale" : "morph", r.name, r.key,
+				EditedActor::Who(actor), g_from[a_x.k], v, it != after.end() ? fmt::format("{:.3f}", it->second) : std::string("no entry"),
+				written ? "" : " - NOT written");
+			a_x.value = it != after.end() ? it->second : NpcShape::Neutral(r.to);
+			Panel::Bridge::Send("slider-values", { { "values", { { a_x.k, ValueOf(a_x) } } } });
+		}
+
 		// The whole read: tabs, every entry, labels. Replaces the model and sends
 		// it. a_why goes to the log.
 		void Census(const std::string& a_why)
@@ -267,7 +555,7 @@ namespace Lifecast::Edit::FilmSliders
 			std::vector<Tab>                        tabs = ReadTabs(movie);
 			std::vector<Entry>                      entries;
 			std::unordered_map<std::string, size_t> byKey;
-			std::unordered_map<std::string, int>    repeats;
+			FilmRows::Namer                         names;
 			std::map<std::string, int>              leftOut;
 			std::map<std::string, int>              byKind;
 			std::map<std::string, int>              byTab;
@@ -312,9 +600,9 @@ namespace Lifecast::Edit::FilmSliders
 				x.kind = KindOf(x.text, hasID ? id : -1, x.min, x.step);
 				x.label = Label(movie, x.text);
 
-				std::string base = x.text + "|" + cb;
-				const int   rep = ++repeats[base];
-				x.k = rep == 1 ? base : fmt::format("{}#{}", base, rep);
+				auto name = names.Next(x.text, cb);
+				x.k = std::move(name.k);
+				x.rep = name.rep;
 
 				double filterFlag = 0;
 				const bool hasFlag = Num(e, "filterFlag", filterFlag);
@@ -339,6 +627,11 @@ namespace Lifecast::Edit::FilmSliders
 				shape = Mix(shape, x.k);
 				byKey.emplace(x.k, entries.size());
 				entries.push_back(std::move(x));
+			}
+
+			if (EditedActor::IsNpc()) {
+				shape = MixTabs(shape, tabs);
+				NpcList(movie, tabs, entries, byKey);
 			}
 
 			g_tabs = std::move(tabs);
@@ -387,8 +680,8 @@ namespace Lifecast::Edit::FilmSliders
 			if (!movie || !Entries(movie, "itemList", list, items)) {
 				return 0;
 			}
-			std::unordered_map<std::string, int> repeats;
-			std::size_t                          shape = 0;
+			FilmRows::Namer names;
+			std::size_t     shape = 0;
 			std::vector<std::pair<size_t, double>> seen;
 			std::vector<size_t>                    lost;
 			const auto                             n = items.GetArraySize();
@@ -404,9 +697,7 @@ namespace Lifecast::Edit::FilmSliders
 				if (!Taken(static_cast<int>(typeD), cb, hasID, id)) {
 					continue;
 				}
-				std::string base = Str(e, "text") + "|" + cb;
-				const int   rep = ++repeats[base];
-				const auto  k = rep == 1 ? base : fmt::format("{}#{}", base, rep);
+				const auto k = names.Next(Str(e, "text"), cb).k;
 				shape = Mix(shape, k);
 				const auto hit = g_byKey.find(k);
 				if (hit == g_byKey.end()) {
@@ -425,9 +716,20 @@ namespace Lifecast::Edit::FilmSliders
 			++g_counts.watches;
 			g_counts.watchMax = (std::max)(g_counts.watchMax, us);
 
-			if (shape != g_shape || !g_ready) {
+			// Over an NPC the list's shape is watched too (RaceMenu fills it after
+			// the editor opens), but its positions are the player's (E28, D389):
+			// the values are read from the NPC.
+			if (EditedActor::IsNpc()) {
+				shape = MixTabs(shape, ReadTabs(movie));
+			}
+			switch (NpcSliders::Decide(EditedActor::IsNpc(), shape, g_shape, g_ready)) {
+			case NpcSliders::Look::kCensus:
 				Census(fmt::format("{}: the film's list changed", a_why));
 				return -1;
+			case NpcSliders::Look::kNothing:
+				return NpcReread(a_why);
+			case NpcSliders::Look::kValues:
+				break;
 			}
 			json values = json::object();
 			int  moved = 0;
@@ -465,26 +767,13 @@ namespace Lifecast::Edit::FilmSliders
 			const auto matches = [&](const RE::GFxValue& e) {
 				return Str(e, "text") == a_x.text && Str(e, "callbackName") == a_x.cb && Num(e, "sliderID", a_id);
 			};
-			if (a_items.GetElement(a_x.at, &a_out) && a_out.IsObject() && matches(a_out) && a_x.k.find('#') == std::string::npos) {
-				return true;
-			}
-			// A repeat (#n) is the n-th entry with that text and callback.
-			int want = 1;
-			if (const auto hash = a_x.k.rfind('#'); hash != std::string::npos) {
-				want = std::atoi(a_x.k.c_str() + hash + 1);
-			}
-			int        seen = 0;
-			const auto n = a_items.GetArraySize();
-			for (std::uint32_t i = 0; i < n; ++i) {
-				if (a_items.GetElement(i, &a_out) && a_out.IsObject() && matches(a_out) && ++seen == want) {
-					return true;
-				}
-			}
-			return false;
+			return FilmRows::Find(a_items.GetArraySize(), a_x.at, a_x.rep, [&](std::uint32_t i) {
+				return a_items.GetElement(i, &a_out) && a_out.IsObject() && matches(a_out);
+			}) >= 0;
 		}
 
 		// RaceMenu's own slider routine, in its order (see the header).
-		void WriteNow(const std::string& a_key, double a_value, bool a_final)
+		void WriteNow(const std::string& a_key, double a_value, bool a_final, bool a_back)
 		{
 			const auto t0 = Clock::now();
 			const auto hit = g_byKey.find(a_key);
@@ -492,7 +781,35 @@ namespace Lifecast::Edit::FilmSliders
 				spdlog::warn("[sliders] set '{}': no such slider on the last list - nothing written", a_key);
 				return;
 			}
-			auto&        x = g_entries[hit->second];
+			auto& x = g_entries[hit->second];
+
+			// D389: over an NPC the value goes to its base's face morph, and the
+			// head is rebuilt once the hand stops (Edit/Npc); a row of the body
+			// goes where its route says (D427).
+			if (EditedActor::IsNpc()) {
+				if (x.route.to != NpcShape::To::kFace) {
+					NpcWrite(x, a_value, a_final, a_back);
+					return;
+				}
+				auto*     npc = EditedActor::Base();
+				const int m = Panel::RaceMenuFilm::MorphIndex(x.text);
+				if (!npc || !npc->faceData || m < 0) {
+					spdlog::warn("[sliders] set '{}' over an NPC: no face data or no morph - nothing written", a_key);
+					return;
+				}
+				const double v = std::clamp(a_value, (std::min)(x.min, x.max), (std::max)(x.min, x.max));
+				npc->faceData->morphs[m] = static_cast<float>(v);
+				x.value = v;
+				x.hasValue = true;
+				++g_counts.sets;
+				if (a_final) {
+					spdlog::info("[sliders] NPC set '{}' morph {} = {} on base {:08X} (final)", x.text, m, v, npc->GetFormID());
+					Session::RequestRedraw(true);
+					Panel::Bridge::Send("slider-values", { { "values", { { x.k, ValueOf(x) } } } });
+				}
+				return;
+			}
+
 			auto*        movie = Movie();
 			RE::GFxValue list, items, e;
 			double       id = -1;
@@ -565,14 +882,14 @@ namespace Lifecast::Edit::FilmSliders
 
 		void Drain()
 		{
-			std::map<std::string, Pending> work;
+			std::vector<Pending> work;
 			{
 				std::scoped_lock lock(g_lock);
 				work.swap(g_pending);
 				g_queued = false;
 			}
-			for (const auto& [k, p] : work) {
-				WriteNow(k, p.value, p.final);
+			for (const auto& p : work) {
+				WriteNow(p.k, p.value, p.final, p.back);
 			}
 		}
 
@@ -592,12 +909,19 @@ namespace Lifecast::Edit::FilmSliders
 				return;
 			}
 			const bool final = a_data.contains("final") && a_data["final"].is_boolean() && a_data["final"].get<bool>();
+			const bool back = a_data.contains("back") && a_data["back"].is_boolean() && a_data["back"].get<bool>();
 			bool       queue = false;
 			{
 				std::scoped_lock lock(g_lock);
-				auto&            p = g_pending[a_data["k"].get<std::string>()];
-				p.value = a_data["v"].get<double>();
-				p.final = p.final || final;
+				Pending          p{ a_data["k"].get<std::string>(), a_data["v"].get<double>(), final, back };
+				const bool       npc = EditedActor::IsNpc();
+				const auto       last = std::find_if(g_pending.rbegin(), g_pending.rend(), [&](const Pending& a_x) { return a_x.k == p.k; });
+				if (last != g_pending.rend() && (!npc || (last == g_pending.rbegin() && !last->final))) {
+					p.final = p.final || last->final;
+					*last = std::move(p);
+				} else {
+					g_pending.push_back(std::move(p));
+				}
 				queue = !g_queued;
 				g_queued = true;
 			}
@@ -661,6 +985,8 @@ namespace Lifecast::Edit::FilmSliders
 
 		void OnTick()
 		{
+			// Over an NPC too: the watch reads the list's shape there, never its
+			// positions (Watch, E28).
 			if (!Session::MenuOpen() || !Panel::IsVisible() || g_watching.load()) {
 				return;
 			}
@@ -681,6 +1007,9 @@ namespace Lifecast::Edit::FilmSliders
 			Queue([]() {
 				g_counts = {};
 				g_sent.clear();
+				g_from.clear();
+				g_reset.Forget();
+				g_unknown.clear();
 				g_ready = false;
 				g_shape = 0;
 				Census("the editor opened");

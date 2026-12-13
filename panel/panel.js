@@ -7,7 +7,9 @@
   // Bumped for the Fase 6.5 round: the DLL logs this string on "hello", and
   // the whole of 6.5 changed the page without changing the number - a log
   // that says 0.9.0 could not tell which page had run.
-  const PAGE_VERSION = "0.9.6";
+  // D417: the build under test names itself - the release version and the
+  // stage, the same string the DLL logs on load ("Lifecast v... loaded").
+  const PAGE_VERSION = "1.8.0";
 
   // How long the page waits for the DLL's answer to "hello" before saying
   // so. Only the status line depends on it; nothing waits on it.
@@ -42,8 +44,22 @@
     }
   }
 
+  // VR (D385): the VR DLL says so in its hello. The page marks the root with
+  // the class "lifecast-vr", which stage.js and pad.js read, and tells them
+  // with the event "lifecast-vr". The flat DLL sends no "vr", and nothing
+  // below changes there.
+  function isVr() {
+    return document.documentElement.classList.contains("lifecast-vr");
+  }
+
   LifecastBridge.on("hello", (data) => {
     answered = true;
+    const vr = !!(data && data.vr === true);
+    if (vr !== isVr()) {
+      document.documentElement.classList.toggle("lifecast-vr", vr);
+      showScale();
+      document.dispatchEvent(new CustomEvent("lifecast-vr", { detail: { vr: vr } }));
+    }
     versionsEl.textContent = "page " + PAGE_VERSION + " / dll " + data.dll + " / protocol " + data.protocol;
     if (data.compatible) {
       setStatus("connected", "ok");
@@ -74,8 +90,11 @@
   const scaleValueEl = document.getElementById("scale-value");
   let scale = 1;
 
+  // In VR the size is the overlay's width in metres, which the DLL sets from
+  // the same "panelScale" (D385): the page stays at 1 there, or the two would
+  // multiply.
   function showScale() {
-    document.documentElement.style.setProperty("--panel-scale", String(scale));
+    document.documentElement.style.setProperty("--panel-scale", String(isVr() ? 1 : scale));
     scaleValueEl.textContent = Math.round(scale * 100) + "%";
     document.getElementById("scale-down").disabled = scale <= SCALE_MIN + 0.001;
     document.getElementById("scale-up").disabled = scale >= SCALE_MAX - 0.001;
@@ -110,6 +129,28 @@
       showScale();
     }
   });
+
+  // VR (D385): the first clicks of the laser, where they landed, so the log
+  // says whether a press reached the page at all (in E20 the size buttons
+  // sent nothing). Only in VR, and only the first VR_CLICKS.
+  const VR_CLICKS = 40;
+  let vrClicks = 0;
+  document.addEventListener("pointerdown", (e) => {
+    if (!isVr() || vrClicks >= VR_CLICKS) {
+      return;
+    }
+    vrClicks += 1;
+    const t = e.target instanceof Element ? e.target : null;
+    LifecastBridge.send("vr-click", {
+      n: vrClicks,
+      tag: t ? t.tagName.toLowerCase() : "",
+      id: t && t.id ? t.id : "",
+      cls: t && typeof t.className === "string" ? t.className.slice(0, 60) : "",
+      disabled: !!(t && t.disabled),
+      x: Math.round(e.clientX),
+      y: Math.round(e.clientY),
+    });
+  }, true);
 
   LifecastBridge.whenAttached((ok) => {
     if (!ok) {

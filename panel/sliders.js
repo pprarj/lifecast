@@ -135,8 +135,9 @@
       step: step,
       button: steps > 10 ? step * 5 : step,
       typed: true,
+      shape: engine,
       format: (v) => (signed && v >= 0 ? "+" : "") + v.toFixed(dp),
-      send: (v, final) => LifecastBridge.send("slider-set", { k: s.k, v: v, final: final }),
+      send: (v, final) => LifecastBridge.send("slider-set", { k: s.k, v: v, final: final, back: LifecastHistory.applying() }),
     });
   }
 
@@ -155,8 +156,29 @@
     }
   }
 
+  function overNpc() {
+    return document.body.classList.contains("npc-mode");
+  }
+
+  // The mode can arrive after the list. Another character: the next list makes
+  // new rows, so what a row started from is this one's value.
+  let character = "";
+  document.addEventListener("lifecast-npc-mode", (e) => {
+    const ref = (e.detail && e.detail.ref) || "";
+    if (ref !== character) {
+      character = ref;
+      signature = "";
+    }
+    if (overNpc()) {
+      clearNone();
+    }
+  });
+
   function showNone() {
     noneTimer = null;
+    if (overNpc()) {
+      return;
+    }
     const s = ownSection("morph:none", "Body morphs");
     s.body.replaceChildren(
       LifecastControls.el(
@@ -274,7 +296,9 @@
       }
     }
 
-    if (modTabs === 0) {
+    // Over an NPC the tab of a mod the editor can not write is left out by the
+    // DLL (D427): no tab there does not mean no mod.
+    if (modTabs === 0 && !overNpc()) {
       if (noneTimer === null && !(own.get("morph:none") && !own.get("morph:none").section.hidden)) {
         noneTimer = setTimeout(showNone, NONE_AFTER_MS);
       }

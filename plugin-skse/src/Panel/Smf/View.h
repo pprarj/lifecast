@@ -76,6 +76,10 @@ namespace Lifecast::Panel::Smf
 	void GameMouseButton(std::uint32_t a_id, bool a_down);
 	void GameMouseMove(int a_dx, int a_dy);
 
+	// The game has the input and its cursor is on one of the view's windows:
+	// what is pressed there is not the stage's (D448). Before each Draw.
+	void GameCursorOver(bool a_over);
+
 	// The "smfInput" setting as the view last heard it: true for "hybrid".
 	bool Hybrid();
 

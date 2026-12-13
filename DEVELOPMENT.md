@@ -27,8 +27,20 @@ not have installed, and SKSE then refuses to load the DLL with error `0000007E`
 (`ERROR_MOD_NOT_FOUND`). The build prints which configuration it just deployed
 for exactly this reason.
 
-**`ENABLE_SKYRIM_VR` is forced `OFF`.** Lifecast does not target VR, and the VR
-build would additionally need CommonLibSSE-NG's nested `openvr` submodule.
+**The Skyrim VR DLL is a separate build.** The `vs2022-windows` preset above is
+the SE/AE DLL, with `ENABLE_SKYRIM_VR` forced `OFF`. The `vs2022-windows-vr`
+preset sets `LIFECAST_VR=ON`, builds CommonLibSSE-NG for Skyrim VR alone, and
+writes its own tree, `plugin-skse/build-vr`. It needs CommonLibSSE-NG's nested
+`openvr` submodule, and it never copies the DLL anywhere unless
+`LIFECAST_OUTPUT_FOLDER` is given:
+
+```
+git -C plugin-skse/extern/commonlibsse-ng submodule update --init extern/openvr
+cmake --preset vs2022-windows-vr -S plugin-skse
+cmake --build plugin-skse/build-vr --config Release
+```
+
+The Skyrim VR DLL is built from the same source and ships as its own download.
 
 After a successful build, CMake copies the DLL next to the repository, into
 `../../SKSE/Plugins/`. Override that with `-DLIFECAST_OUTPUT_FOLDER=<path>`, or

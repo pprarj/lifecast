@@ -208,6 +208,51 @@ namespace Lifecast::Core::SkeeLink
 		return true;
 	}
 
+	bool ClearBodyMorphs(RE::Actor* a_actor)
+	{
+		auto* morphs = BodyMorph("cleared", a_actor);
+		if (!morphs) {
+			return false;
+		}
+		morphs->ClearMorphs(reinterpret_cast<Skee::TESObjectREFR*>(a_actor));
+		return true;
+	}
+
+	bool SetBodyMorph(RE::Actor* a_actor, const char* a_name, const char* a_key, float a_value)
+	{
+		auto* morphs = BodyMorph("set", a_actor);
+		if (!morphs) {
+			return false;
+		}
+		auto* refr = reinterpret_cast<Skee::TESObjectREFR*>(a_actor);
+		if (a_value == 0.0f) {
+			morphs->ClearMorph(refr, a_name, a_key);
+		} else {
+			morphs->SetMorph(refr, a_name, a_key, a_value);
+		}
+		return true;
+	}
+
+	bool ClearBodyMorphKey(RE::Actor* a_actor, const char* a_key)
+	{
+		auto* morphs = BodyMorph("cleared by key", a_actor);
+		if (!morphs) {
+			return false;
+		}
+		morphs->ClearBodyMorphKeys(reinterpret_cast<Skee::TESObjectREFR*>(a_actor), a_key);
+		return true;
+	}
+
+	bool UpdateBodyMorphs(RE::Actor* a_actor)
+	{
+		auto* morphs = BodyMorph("redrawn", a_actor);
+		if (!morphs) {
+			return false;
+		}
+		morphs->UpdateModelWeight(reinterpret_cast<Skee::TESObjectREFR*>(a_actor), false);
+		return true;
+	}
+
 	bool ApplyBodyMorphs(RE::Actor* a_actor)
 	{
 		auto* morphs = BodyMorph("applied", a_actor);
@@ -297,6 +342,15 @@ namespace Lifecast::Core::SkeeLink
 			return false;
 		}
 		return iface->LoadPreset(a_file, a_tint, reinterpret_cast<Skee::Actor*>(a_actor), Skee::IPresetInterface::kPresetApplyAll);
+	}
+
+	bool LoadPresetFace(RE::Actor* a_actor, const char* a_file, const char* a_tint)
+	{
+		auto* iface = PresetIface();
+		if (!a_actor || !iface) {
+			return false;
+		}
+		return iface->LoadPreset(a_file, a_tint, reinterpret_cast<Skee::Actor*>(a_actor), Skee::IPresetInterface::kPresetApplyFace);
 	}
 
 	bool CopyNodeTransforms(RE::Actor* a_from, RE::Actor* a_to, bool a_female, NodeCopyCounts& a_read, NodeCopyCounts& a_written)

@@ -142,6 +142,17 @@
     render();
   });
 
+  // D416: over an NPC the DLL refuses the player's finish; the page must not
+  // stay on "Closing..." for a menu that is not closing (npc.js passes the
+  // refusal on, since the bridge keeps one handler per type).
+  document.addEventListener("lifecast-npc-refused", (e) => {
+    if (e.detail && e.detail.type === "finish" && sent) {
+      sent = false;
+      say("");
+      render();
+    }
+  });
+
   LifecastBridge.whenAttached((ok) => {
     if (ok) {
       LifecastBridge.send("name-get");

@@ -10,8 +10,9 @@
 *.pex
 *.pex.tmp
 
-# Native build
+# Native build (build-vr/ is the Skyrim VR DLL's tree)
 build/
+build-vr/
 out/
 *.dll
 *.pdb

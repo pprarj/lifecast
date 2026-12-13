@@ -98,6 +98,10 @@
   const lightNote = LifecastControls.el("span", "control-note", "");
   section.body.appendChild(lightButton);
   section.body.appendChild(lightNote);
+  // RaceMenu's light is the player's: hidden over an NPC (D404; panel.css,
+  // body.npc-mode .npc-hidden).
+  lightButton.classList.add("npc-hidden");
+  lightNote.classList.add("npc-hidden");
 
   let lightOn = true;   // this feature's own belief; the DLL's "light" reply is the truth
   let lightBusy = false;
@@ -137,7 +141,8 @@
 
   // Freeze (Fase 8, E12): same shape. The label says what pressing does; the
   // DLL's "freeze" reply is the state. It is undone by the DLL when the menu
-  // closes, when a pose is played and when a game loads.
+  // closes, when a pose is played and when a game loads. An NPC is still when
+  // the editor opens, and the button lets them move (D449).
   const freezeButton = LifecastControls.el("button", "panel-button control-button", "Freeze");
   freezeButton.type = "button";
   section.body.appendChild(freezeButton);
@@ -148,6 +153,20 @@
   function renderFreeze() {
     freezeButton.textContent = freezeOn ? "Unfreeze" : "Freeze";
     freezeButton.disabled = freezeBusy;
+  }
+
+  // "still" (D449): nothing moves this NPC while the editor is open. A button
+  // that does nothing is put away; the note says why.
+  let motionAway = false;
+
+  function putAway(still) {
+    if (motionAway && !still) {
+      poseNote.textContent = "";  // the editor was opened again
+    }
+    motionAway = still;
+    for (const control of [freezeButton, poseSelect, poseStop]) {
+      control.style.display = still ? "none" : "";
+    }
   }
 
   freezeButton.addEventListener("click", () => {
@@ -166,6 +185,7 @@
   LifecastBridge.on("freeze", (data) => {
     freezeOn = !!(data && data.on);
     freezeBusy = false;
+    putAway(!!(data && data.still));
     renderFreeze();
   });
 

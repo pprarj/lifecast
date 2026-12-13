@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Edit/Finish.h"
+#include "Edit/EditedActor.h"
 
 #include "Edit/Session.h"
 #include "Panel/Bridge.h"
@@ -77,7 +78,7 @@ namespace Lifecast::Edit::Finish
 		// empty one.
 		std::string BaseName()
 		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			auto* npc = player ? player->GetActorBase() : nullptr;
 			const char* name = npc ? npc->GetFullName() : nullptr;
 			return name ? name : "";
@@ -95,14 +96,14 @@ namespace Lifecast::Edit::Finish
 		// clears the name was not looked for. Keep it through any cleanup.
 		bool Readable()
 		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			auto* npc = player ? player->GetActorBase() : nullptr;
 			return npc && npc->GetFullName() != nullptr;
 		}
 
 		std::string RefName()
 		{
-			auto*       player = RE::PlayerCharacter::GetSingleton();
+			auto*       player = EditedActor::Get();
 			const char* name = player ? player->GetDisplayFullName() : nullptr;
 			return name ? name : "";
 		}
@@ -208,7 +209,7 @@ namespace Lifecast::Edit::Finish
 				name, name.size(), us, beforeBase, afterBase, beforeRef, RefName());
 
 			if (afterBase != name) {
-				auto* player = RE::PlayerCharacter::GetSingleton();
+				auto* player = EditedActor::Get();
 				auto* npc = player ? player->GetActorBase() : nullptr;
 				if (npc) {
 					npc->SetFullName(name.c_str());

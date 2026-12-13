@@ -2,7 +2,10 @@
 // Lifecast
 //
 // The key that opens and closes the actor panel: which one it is, and how the
-// player changes it in the panel's Settings (D365, revising D340).
+// player changes it in the panel's Settings (D365, revising D340). The key of
+// the editor over an NPC (D391) is kept here the same way, on its own
+// messages ("npc-key-*", "npc-key"), with its own default (F11, or Shift + F11
+// when the actor panel has F11 alone) and never the actor panel's pair.
 //
 // THE PAIR. A DirectInput scan code and its modifiers (Panel/ActorProtocol.h),
 // kept as ONE atomic value, so a reader on any thread sees the old pair or the
@@ -19,7 +22,8 @@
 //                                    { dik }   the same, from the ImGui view
 //   page -> dll  "actor-key-set"     { modifiers }  the boxes
 //   page -> dll  "actor-key-reset"   {}        F10 alone
-//   dll -> page  "actor-key"         { key, modifiers, text, listening, why, warn }
+//   dll -> page  "actor-key"         { key, modifiers, text, listening, why, warn, reset }
+//   (the NPC editor's key: the same five messages and the answer, "npc-key")
 //
 // LISTENING. The page cannot always name the key it sees (on Prisma its code
 // is empty), and on Magelight the game's input sees nothing while the page has
@@ -45,7 +49,10 @@ namespace Lifecast::Panel::ActorKey
 	// The pair in force. Any thread.
 	Pair Current();
 
-	// Whether the next key pressed is the new one. Any thread.
+	// D391: the NPC editor's pair in force. Any thread.
+	Pair CurrentNpc();
+
+	// Whether the next key pressed is the new one (either key). Any thread.
 	bool Listening();
 
 	// The same, and for a moment after a key was heard: the ears that did not

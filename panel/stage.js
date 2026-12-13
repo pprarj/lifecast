@@ -32,6 +32,12 @@
 // The buttons under the frame repeat the turn, the distance, the height and
 // the tilt, so none of THOSE depends on knowing a mouse gesture.
 //
+// OVER AN NPC (D442) there is one mode, and the DLL says so with "npc": true.
+// The turn carries the camera around the character, the wheel and the Zoom
+// buttons change the distance, the right button the height, and the Zoom
+// button and LAlt swap the face and the whole body. The free camera, the lock,
+// the tilt and the pan are not there.
+//
 // SIDEWAYS IS THE EXCEPTION, and it is a gap rather than a decision: the pan
 // axis has no button, so moving the camera left and right is reachable only by
 // the right-button drag. This comment used to claim every move had a button,
@@ -118,8 +124,13 @@
     LifecastBridge.send("stage-move", data);
   }
 
+  // The editor is over an NPC (D442).
+  function npc() {
+    return !!(state && state.npc);
+  }
+
   function move(key, amount) {
-    if (!state || !state.ready || !amount) {
+    if (!state || !state.ready || !amount || (key === "pan" && npc())) {
       return;
     }
     // With the lock on the DLL holds the head's height by tilt (E21, F30), so a tilt asked for by hand would be
@@ -199,7 +210,16 @@
       }
     }, (s) => !!s.forced);
   const nearButton = button("Zoom", "RaceMenu's own zoom, far and near (LAlt)", () => sendZoom("button"), null);
-  group("Camera", [modeSwitch, lockSwitch, nearButton]);
+  const cameraGroup = group("Camera", [modeSwitch, lockSwitch, nearButton]);
+
+  // VR (D385): the headset is the camera, and the DLL leaves the menu's camera
+  // alone there. Every control that only moves the camera goes away: the
+  // free camera, the lock, Zoom, the distance, the height, the tilt, the
+  // reframe, the tuning, the wheel, LAlt and the pad's LT/RT. The turn stays.
+  function vr() {
+    return document.documentElement.classList.contains("lifecast-vr");
+  }
+  document.addEventListener("lifecast-vr", () => render());
   const zoomGroup = group("Zoom", [
     button("+", "Closer", () => move("distance", -DISTANCE_STEP),
       (s) => s.distance <= s.limits.minDistance + near),
@@ -243,11 +263,13 @@
     // Standard: the left button turns, and nothing else answers. With the comparison on, Shift + the left button
     // turns the copy instead of the character (E13); without Shift, or without the comparison, nothing changes.
     // Shift + the right button moves her (E14); without Shift the right button is still the camera's lift.
-    const mode = (compareOn && e.shiftKey && e.button === 0 && !e.ctrlKey) ? "copy"
+    const mode = npc() ? (e.button === 0 ? "turn" : (e.button === 2 ? "lift" : null))
+      : (compareOn && e.shiftKey && e.button === 0 && !e.ctrlKey) ? "copy"
       : (compareOn && e.shiftKey && e.button === 2 && !e.ctrlKey) ? "copy-move"
       : !state.free ? (e.button === 0 && !e.ctrlKey ? "turn" : null)
       : (e.button === 2 ? "lift" : (e.ctrlKey ? "tilt" : (e.button === 0 ? "turn" : null)));
-    if (!mode) {
+    // VR (D385): no camera there, so only the turns and the second figure's move.
+    if (!mode || (vr() && (mode === "lift" || mode === "tilt"))) {
       return;
     }
     drag = { mode: mode, x: e.clientX, y: e.clientY, id: e.pointerId };
@@ -309,6 +331,9 @@
     if (!state || !state.ready) {
       return;
     }
+    if (vr()) {
+      return;
+    }
     if (state.free) {
       move("distance", -DISTANCE_STEP);
     } else {
@@ -322,6 +347,9 @@
     if (!state || !state.ready) {
       return;
     }
+    if (vr()) {
+      return;
+    }
     if (state.free) {
       move("distance", DISTANCE_STEP);
     } else {
@@ -330,7 +358,7 @@
   });
 
   stage.addEventListener("wheel", (e) => {
-    if (onControls(e.target)) {
+    if (onControls(e.target) || vr()) {
       return;
     }
     if (state && state.ready && !state.free) {
@@ -355,15 +383,16 @@
   // ways is one swap.
   // The DLL drops a second request inside 400 ms; the page keeps the same
   // window so its far/near guess flips only when a request really went out.
+  // Over an NPC the DLL knows where the view is and swaps it, so no guess is kept.
   // from names what asked (key, dll-lalt, wheel, button, pad): the DLL logs
   // every page message raw, so the log says which way a swap came.
   let zoomedIn = false;
   let zoomAt = 0;
   function sendZoom(from) {
     const now = Date.now();
-    if (state && state.ready && !state.free && now - zoomAt >= 400) {
+    if (state && state.ready && (!state.free || npc()) && !vr() && now - zoomAt >= 400) {
       zoomAt = now;
-      zoomedIn = !zoomedIn;
+      zoomedIn = npc() ? zoomedIn : !zoomedIn;
       LifecastBridge.send("stage-zoom", { from: from || "?" });
     }
   }
@@ -372,7 +401,7 @@
     if (e.code !== "AltLeft" || e.repeat) {
       return;
     }
-    if (state && state.ready && !state.free) {
+    if (state && state.ready && (!state.free || npc())) {
       e.preventDefault();
       sendZoom("key");
     }
@@ -479,7 +508,7 @@
 
   function renderTuning() {
     const t = state && state.tuning;
-    if (!t) {
+    if (!t || vr()) {
       if (tuningBox) {
         tuningBox.hidden = true;
       }
@@ -528,22 +557,32 @@
     const free = !!state.free;
     modeSwitch.textContent = "Free camera: " + (free ? "on" : "off") + (state.forced ? " (comparison)" : "");
     modeSwitch.classList.toggle("is-on", free);
-    nearButton.hidden = free;
+    const onNpc = npc();
+    modeSwitch.hidden = onNpc;
+    nearButton.hidden = free && !onNpc;
+    nearButton.title = onNpc ? "The face or the whole body (LAlt)" : "RaceMenu's own zoom, far and near (LAlt)";
     // Absent "lock" means on: that is what the view did before the switch existed.
     const lock = state.lock !== false;
-    lockSwitch.hidden = !free;
+    lockSwitch.hidden = !free || onNpc;
     lockSwitch.textContent = "Lock on character: " + (lock ? "on" : "off");
     lockSwitch.classList.toggle("is-on", lock);
     zoomGroup.hidden = !free;
     heightGroup.hidden = !free;
     reframe.hidden = !free;
     tiltGroup.hidden = !free || !state.tilt;
+    const inVr = vr();
+    cameraGroup.hidden = inVr;
+    if (inVr) {
+      zoomGroup.hidden = heightGroup.hidden = reframe.hidden = tiltGroup.hidden = true;
+    }
     for (const b of buttons) {
       b.el.disabled = b.isAtLimit ? b.isAtLimit(state) : false;
     }
-    readout.textContent = free
+    readout.textContent = inVr
+      ? "turn " + Math.round(state.turn) + " deg"
+      : free
       ? "turn " + Math.round(state.turn) + " deg  |  distance " + Math.round(state.distance) +
-        "  |  height " + Math.round(state.lift) + "  |  pan " + Math.round(state.pan) +
+        "  |  height " + Math.round(state.lift) + (onNpc ? "" : "  |  pan " + Math.round(state.pan)) +
         (state.tilt ? "  |  tilt " + Math.round(state.tiltDeg) + " deg" : "")
       : "turn " + Math.round(state.turn) + " deg  |  RaceMenu camera";
   }

@@ -8,4 +8,7 @@
 #include "RE/Skyrim.h"
 #include "SKSE/SKSE.h"
 
+// The Skyrim VR first-run trail (D383): empty macros outside the VR DLL.
+#include "Core/VrLog.h"
+
 using namespace std::literals;

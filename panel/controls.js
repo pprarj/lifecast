@@ -244,6 +244,8 @@ const LifecastControls = (() => {
   // the section stays a heading of one. The function itself is domain
   // knowledge this file does not have; it comes from outside, same as order.
   let groupOf = () => null;
+  // Which sections only the player has (D389); from outside, like the groups.
+  let playerOnly = () => false;
 
   function arrange() {
     const host = document.getElementById("sections");
@@ -293,6 +295,7 @@ const LifecastControls = (() => {
         // sit right after a group, and must not be read as still part of
         // it), and by belt.js to tell which category a section is in.
         s.dataset.group = g || "";
+        s.classList.toggle("npc-hidden", playerOnly(s.dataset.key));
         host.appendChild(s);
       });
     });
@@ -307,10 +310,19 @@ const LifecastControls = (() => {
 
   // Replaces the grouping function and rearranges to draw the headings it
   // implies. Same shape as setOrder: this file stays ignorant of what a
-  // "Body" or a "Face" is.
-  function setGroups(a_fn) {
+  // "Body" or a "Face" is. a_playerOnly tells the sections an NPC does not
+  // have.
+  function setGroups(a_fn, a_playerOnly) {
     groupOf = typeof a_fn === "function" ? a_fn : () => null;
+    playerOnly = typeof a_playerOnly === "function" ? a_playerOnly : () => false;
     arrange();
+  }
+
+  // Whether the page draws this section for the character on screen: over an
+  // NPC the player's sections are gone (panel.css, body.npc-mode .npc-hidden),
+  // and whoever counts or lists sections has to leave them out too.
+  function drawn(a_section) {
+    return !(document.body.classList.contains("npc-mode") && a_section.classList.contains("npc-hidden"));
   }
 
   // Removes the "No sections yet." line the first time a section is added.
@@ -345,6 +357,22 @@ const LifecastControls = (() => {
     return s;
   }
 
+  // The rows that change the shape of the face (shape:true below), and
+  // whether they are greyed.
+  const shapeRows = new Set();
+  let shapeLocked = false;
+
+  function lockShape(a_locked) {
+    shapeLocked = !!a_locked;
+    for (const r of shapeRows) {
+      if (r.el.isConnected) {
+        r.lock(shapeLocked);
+      } else {
+        shapeRows.delete(r); // a section rebuilt its rows
+      }
+    }
+  }
+
   // a_opts: { label, min, max, step, button, format(v), send(v, final) }
   // button is how far one press of < or > moves the value.
   // Optional: portrait:false keeps the row out of the portrait; entry(before,
@@ -353,6 +381,8 @@ const LifecastControls = (() => {
   // typed:true lets the player click the number and type the value. Only for
   // a row whose shown number IS the value in the same unit - never a list or
   // index row, nor one whose value text is replaced by something else.
+  // shape:true marks a row that changes the shape of the face: over an NPC
+  // whose face cannot be reshaped these are greyed (npc.js, lockShape).
   function row(a_opts) {
     const wrap = el("div", "slider");
     const name = el("span", "slider-name", a_opts.label);
@@ -382,7 +412,7 @@ const LifecastControls = (() => {
     wrap.appendChild(track);
 
     const state = { dragging: false, timer: null, lastSent: 0, hasInitial: false, initial: null, last: null, fake: false,
-      editing: null };
+      editing: null, off: true, locked: false };
     wrap.dataset.changed = "0";
 
     function show(v) {
@@ -391,13 +421,13 @@ const LifecastControls = (() => {
 
     // a_id is who the value is (a head part: name and plugin), for a row whose
     // index means a different part in another build of the game's list.
-    function send(final, a_id) {
+    function send(final, a_id, a_v) {
       if (state.timer !== null) {
         clearTimeout(state.timer);
         state.timer = null;
       }
       state.lastSent = performance.now();
-      a_opts.send(Number(input.value), final, a_id);
+      a_opts.send(typeof a_v === "number" ? a_v : Number(input.value), final, a_id);
     }
 
     // One finished gesture, offered to the history. state.last is the value
@@ -413,6 +443,15 @@ const LifecastControls = (() => {
       if (input.disabled) {
         return false;
       }
+      if (v < 0) {
+        // The value the row held in no list (D392): the DLL puts it back,
+        // and its answer shows it. The row keeps resting on its stand-in.
+        state.fake = true;
+        state.last = Number(input.value);
+        value.textContent = "--";
+        send(true, a_id, v);
+        return true;
+      }
       input.value = String(v);
       show(Number(input.value));
       state.last = Number(input.value);
@@ -421,7 +460,10 @@ const LifecastControls = (() => {
     }
 
     function commit(a_v) {
-      const before = state.last;
+      // A row resting on a stand-in held a value in no list: -1 says so, and
+      // an undo back to it asks the DLL for that value (D392).
+      const before = state.fake && typeof state.last === "number" ? -1 : state.last;
+      state.fake = false;
       state.last = a_v;
       if (typeof before !== "number") {
         return;
@@ -560,9 +602,10 @@ const LifecastControls = (() => {
       // "changed" filter never needs a map back to this closure.
       set(a_v) {
         const off = a_v === null || typeof a_v !== "number" || !isFinite(a_v);
-        input.disabled = off;
-        down.disabled = off;
-        up.disabled = off;
+        state.off = off;
+        input.disabled = off || state.locked;
+        down.disabled = off || state.locked;
+        up.disabled = off || state.locked;
         state.fake = false;
         if (off) {
           if (state.editing) {
@@ -599,6 +642,15 @@ const LifecastControls = (() => {
         send(true);
         commit(Number(input.value));
       },
+      // Greyed with its value still shown, whatever set() brings.
+      lock(a_locked) {
+        state.locked = !!a_locked;
+        wrap.classList.toggle("is-locked", state.locked);
+        const dead = state.locked || state.off;
+        input.disabled = dead;
+        down.disabled = dead;
+        up.disabled = dead;
+      },
       setRange(a_min, a_max) {
         input.min = String(a_min);
         input.max = String(a_max);
@@ -612,6 +664,12 @@ const LifecastControls = (() => {
       valueEl: value,
       changed: () => wrap.dataset.changed === "1",
     };
+    if (a_opts.shape) {
+      shapeRows.add(handle);
+      if (shapeLocked) {
+        handle.lock(true);
+      }
+    }
     if (a_opts.portrait !== false) {
       portraitRows.add({
         el: wrap,
@@ -740,6 +798,6 @@ const LifecastControls = (() => {
     return true;
   }
 
-  return { el: el, section: section, slot: slot, mount: mount, setOrder: setOrder, setGroups: setGroups, row: row, reveal: reveal,
+  return { el: el, section: section, slot: slot, mount: mount, lockShape: lockShape, setOrder: setOrder, setGroups: setGroups, drawn: drawn, row: row, reveal: reveal,
     portrait: portrait, restorePortrait: restorePortrait, portraitSize: portraitSize, addPortraitPart: addPortraitPart };
 })();

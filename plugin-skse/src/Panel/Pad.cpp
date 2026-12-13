@@ -5,6 +5,7 @@
 
 #include "Panel/Bridge.h"
 #include "Panel/Panel.h"
+#include "Panel/VrPad.h"
 
 #include <array>
 #include <cmath>
@@ -177,6 +178,26 @@ namespace Lifecast::Panel::Pad
 				return &s_instance;
 			}
 
+			// The arrow keys and Enter drive the page's ring (pad.js, 1.8.0
+			// E17). The page hears them from its backend, not from here; this
+			// only writes down that the same press also reached the game's
+			// input with the panel focused - what another mod's hotkey on that
+			// key would hear. Nothing is consumed, as for the controller.
+			static void LogNavKey(const RE::ButtonEvent* a_button)
+			{
+				if (!a_button || !a_button->IsDown()) {
+					return;
+				}
+				const auto code = a_button->GetIDCode();
+				// DirectInput scan codes: Up, Left, Right, Down, Enter, numpad Enter.
+				if (code != 0xC8 && code != 0xCB && code != 0xCD && code != 0xD0 && code != 0x1C && code != 0x9C) {
+					return;
+				}
+				static std::uint32_t hits = 0;
+				hits += 1;
+				spdlog::info("[pad] keyboard 0x{:X} #{} reached the game's input with the panel focused", code, hits);
+			}
+
 			RE::BSEventNotifyControl ProcessEvent(
 				RE::InputEvent* const* a_event,
 				RE::BSTEventSource<RE::InputEvent*>*) override
@@ -207,6 +228,11 @@ namespace Lifecast::Panel::Pad
 					return RE::BSEventNotifyControl::kContinue;
 				}
 				for (auto* event = *a_event; event; event = event->next) {
+					LIFECAST_VR_INPUT_SEEN(event);
+					if (event->GetDevice() == RE::INPUT_DEVICES::kKeyboard) {
+						LogNavKey(event->AsButtonEvent());
+						continue;
+					}
 					if (event->GetDevice() != RE::INPUT_DEVICES::kGamepad) {
 						continue;
 					}
@@ -239,5 +265,8 @@ namespace Lifecast::Panel::Pad
 		input->AddEventSink(InputSink::GetSingleton());
 		g_installed = true;
 		spdlog::info("[pad] installed");
+
+		// VR: the controllers are read through OpenVR instead (D384).
+		LIFECAST_VR_PAD_INSTALL();
 	}
 }

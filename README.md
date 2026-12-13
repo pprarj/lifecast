@@ -2,9 +2,9 @@
 
 **A Modern Interface for RaceMenu**
 
-Lifecast is a modern interface for RaceMenu's character editor. It draws its panel with Prisma UI, with Magelight UI, or with SKSE Menu Framework, and ships one download for each.
+Lifecast is a modern interface for RaceMenu's character editor. It draws its panel with Prisma UI, with Magelight UI, or with SKSE Menu Framework, and ships one download for each, plus one for Skyrim VR (Magelight UI).
 
-**Status: 1.7.0** (all three downloads: Prisma UI, Magelight UI and SKSE Menu Framework). Version 1.4.0, the last one built on Meridian UI, stays on
+**Status: 1.8.0** (all four downloads: Prisma UI, Magelight UI, SKSE Menu Framework and Skyrim VR). Version 1.4.0, the last one built on Meridian UI, stays on
 [Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/193940) as an old file. Bug reports
 go to the Bugs tab there, or to this repository's issues.
 
@@ -12,7 +12,7 @@ With a controller connected the game turns the mouse off, in menus and in RaceMe
 
 ## Requirements
 
-Every download needs SKSE, Address Library for SKSE Plugins and RaceMenu. On top of that, pick **one** download and install what it names:
+Every Skyrim Special Edition download needs SKSE, Address Library for SKSE Plugins and RaceMenu. On top of that, pick **one** download and install what it names:
 
 | Download | Also requires |
 |---|---|
@@ -20,7 +20,9 @@ Every download needs SKSE, Address Library for SKSE Plugins and RaceMenu. On top
 | Lifecast - Magelight UI | Magelight UI and Media Keys Fix |
 | Lifecast - SKSE Menu Framework | SKSE Menu Framework (Media Keys Fix is optional) |
 
-All three carry the same `Lifecast.dll`. The Prisma UI and Magelight UI downloads also carry the same web panel and differ in where it is placed; the folder that is present is what picks the framework in game. The SKSE Menu Framework download has no web panel: the DLL draws the interface itself, and a small marker file in the download tells it which framework this install is for. Do not install more than one.
+The Skyrim VR download has its own list: SKSEVR 2.0.12, VR Address Library for SKSEVR, RaceMenu VR 2 (with what its page asks for, RaceMenu 0.4.20.0 and SkyUI - VR included) and Magelight UI.
+
+The three Special Edition downloads carry the same `Lifecast.dll`; the Skyrim VR download carries a DLL of its own, built for VR only, and the Magelight UI panel. The Prisma UI and Magelight UI downloads also carry the same web panel and differ in where it is placed; the folder that is present is what picks the framework in game. The SKSE Menu Framework download has no web panel: the DLL draws the interface itself, and a small marker file in the download tells it which framework this install is for. Do not install more than one.
 
 Media Keys Fix matters for the first two: without it the keyboard does not reach the web panel, so the name field and the search boxes receive no keys. The SKSE Menu Framework download does not need it; with it installed, the DLL composes dead keys (accents typed as two key presses) itself.
 
@@ -37,10 +39,11 @@ Lifecast is version-independent through Address Library, but it runs on top of R
 
 | Game version | RaceMenu |
 |---|---|
-| 1.6.1170 | 0.4.20.0 |
+| 1.6.1170 | 0.4.20.0, or 0.5.0.0 to edit NPCs |
 | 1.7.104 | 0.5.0.0 (called a beta by its author) |
+| Skyrim VR 1.4.15 | RaceMenu VR 2, over RaceMenu 0.4.20.0 |
 
-On 1.7.104 with RaceMenu 0.5.0.0, make-up may not show right after loading a preset (the preset keeps it). RaceMenu 0.5.0.0 on 1.6.1170 has not been tested with Lifecast.
+On 1.7.104 with RaceMenu 0.5.0.0, make-up may not show right after loading a preset (the preset keeps it). The NPC editor needs RaceMenu 0.5.0.0 and is not in the Skyrim VR download.
 
 Optional, detected at runtime: OBody (bodies), RaceMenu Portraits, and Likeness 1.3.0 or newer (the Likeness section, in the Prisma UI and Magelight UI downloads only).
 

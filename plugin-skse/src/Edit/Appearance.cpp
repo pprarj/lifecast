@@ -2,12 +2,15 @@
 // Lifecast
 
 #include "Edit/Appearance.h"
+#include "Edit/EditedActor.h"
+#include "Edit/NpcFace.h"
 
 #include "Core/ListSig.h"
 #include "Core/RaceMenuSync.h"
 #include "Core/SkeeLink.h"
 #include "Edit/Session.h"
 #include "Panel/Bridge.h"
+#include "Panel/Panel.h"
 #include "Panel/RaceMenuFilm.h"
 
 namespace Lifecast::Edit::Appearance
@@ -68,6 +71,21 @@ namespace Lifecast::Edit::Appearance
 
 		std::uint32_t g_sets = 0;
 
+		// What each control held before this session first wrote it (D392). A
+		// package face may hold a part, a colour or a skin that no list has; the
+		// page and the SMF view send -1 for it, and an undo back past the first
+		// write puts it back from here.
+		struct Before
+		{
+			RE::TESRace*       race{ nullptr };
+			RE::SEX            sex{ RE::SEX::kNone };
+			int                type{ -1 };
+			HeadPart*          part{ nullptr };
+			RE::BGSColorForm*  hairColor{ nullptr };
+			RE::BGSTextureSet* complexion{ nullptr };
+		};
+		std::map<std::string, Before> g_before;
+
 		// Which build of the lists the page was last sent, and whether it asked for them
 		// again (it does when it attaches). The lists go to the page once per build,
 		// not with every look message: a pop-up needs every item, a slider needs one.
@@ -75,11 +93,7 @@ namespace Lifecast::Edit::Appearance
 		std::uint32_t g_listsSentGen = 0;
 		bool          g_resendLists = false;
 
-		RE::TESNPC* Npc()
-		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
-			return player ? player->GetActorBase() : nullptr;
-		}
+		RE::TESNPC* Npc() { return EditedActor::Base(); }
 
 		RaceFace* RaceFaceOf(RE::TESNPC* a_npc)
 		{
@@ -314,6 +328,10 @@ namespace Lifecast::Edit::Appearance
 
 		void PushLook(const char* a_why)
 		{
+			if (EditedActor::IsNpc() && NpcFace::Busy()) {
+				spdlog::info("[look] {}: the NPC's head is being compared - sent when that ends", a_why);
+				return;
+			}
 			auto* npc = Npc();
 			if (!npc || !EnsureLists(a_why) || !npc->faceData) {
 				spdlog::info("[look] {}: no player face yet - sending not ready", a_why);
@@ -354,8 +372,9 @@ namespace Lifecast::Edit::Appearance
 			}
 			controls["hair-color"] = std::move(hairColor);
 
-			controls["complexion"] = List(static_cast<int>(g_lists.complexions.size()),
-				IndexOf(g_lists.complexions, hrd ? hrd->faceDetails : nullptr));
+			// Over an NPC the base may hold the set made of its own face (D392).
+			auto* complexion = EditedActor::IsNpc() ? NpcFace::Complexion(npc) : hrd ? hrd->faceDetails : nullptr;
+			controls["complexion"] = List(static_cast<int>(g_lists.complexions.size()), IndexOf(g_lists.complexions, complexion));
 
 			controls["weight"] = { { "kind", "range" }, { "min", kMinWeight }, { "max", kMaxWeight },
 				{ "value", npc->weight } };
@@ -368,6 +387,49 @@ namespace Lifecast::Edit::Appearance
 				g_resendLists = false;
 				SendLists(a_why);
 			}
+		}
+
+		bool OffList(const nlohmann::json& a_v) { return a_v.is_number_integer() && a_v.get<int>() == -1; }
+
+		// Keeps what a control holds, once per session, before its first write.
+		void Remember(RE::TESNPC* a_npc, const std::string& a_key)
+		{
+			if (a_key == "hair-rgb") {
+				Remember(a_npc, "hair-color");  // a free colour replaces the form the hair-color control holds
+			}
+			if (g_before.contains(a_key)) {
+				return;
+			}
+			Before b;
+			b.race = a_npc->GetRace();
+			b.sex = a_npc->GetSex();
+			const auto* hrd = a_npc->headRelatedData;
+			for (const auto& t : kTypeLists) {
+				if (a_key == t.key && a_npc->faceData) {
+					b.type = a_npc->faceData->parts[t.part];
+				}
+			}
+			for (const auto& p : kPartLists) {
+				if (a_key == p.key) {
+					b.part = a_npc->GetCurrentHeadPartByType(p.type);
+				}
+			}
+			b.hairColor = hrd ? hrd->hairColor : nullptr;
+			b.complexion = hrd ? hrd->faceDetails : nullptr;
+			g_before.emplace(a_key, b);
+		}
+
+		// The value a control held before the first write, for a -1; null when
+		// there is none or the race or sex changed since.
+		const Before* BeforeOf(RE::TESNPC* a_npc, const std::string& a_key)
+		{
+			const auto it = g_before.find(a_key);
+			if (it == g_before.end() || it->second.race != a_npc->GetRace() || it->second.sex != a_npc->GetSex()) {
+				spdlog::warn("[look] look-set {}: -1 asks for the value in no list, and none is kept for this race and sex - ignored",
+					a_key);
+				return nullptr;
+			}
+			return &it->second;
 		}
 
 		// Returns the index in [0, a_count), or -1 with a log line.
@@ -413,7 +475,13 @@ namespace Lifecast::Edit::Appearance
 
 		void ShowParts()
 		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			// D380: an NPC's head parts show with the next rebuild (Edit/Npc).
+			if (EditedActor::IsNpc()) {
+				g_pendingParts.clear();
+				Session::RequestRedraw(true);
+				return;
+			}
+			auto* player = EditedActor::Get();
 			if (!player || !player->Get3D(false)) {
 				g_pendingParts.clear();
 				Session::RequestRedraw(true);
@@ -436,7 +504,10 @@ namespace Lifecast::Edit::Appearance
 		void ShowWeight()
 		{
 			g_pendingWeight = false;
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (EditedActor::IsNpc()) {  // D380: shown by the rebuild of the finished edit
+				return;
+			}
+			auto* player = EditedActor::Get();
 			auto* process = player ? player->GetActorRuntimeData().currentProcess : nullptr;
 			if (!process) {
 				Session::RequestRedraw(true);
@@ -583,15 +654,26 @@ namespace Lifecast::Edit::Appearance
 		bool Apply(RE::TESNPC* a_npc, const std::string& a_key, const nlohmann::json& a_v, bool a_final,
 			bool& a_redraw)
 		{
+			Remember(a_npc, a_key);
 			for (const auto& t : kTypeLists) {
 				if (a_key != t.key) {
 					continue;
+				}
+				const int part = t.part;
+				if (OffList(a_v)) {
+					const auto* b = BeforeOf(a_npc, a_key);
+					if (!b || b->type < 0 || !a_npc->faceData) {
+						return false;
+					}
+					a_npc->faceData->parts[part] = b->type;
+					a_redraw = true;
+					spdlog::info("[look] look-set {}: the off-list value put back ({})", a_key, b->type);
+					return true;
 				}
 				const int i = CheckIndex(a_key, a_v, g_lists.typeCounts[t.key]);
 				if (i < 0) {
 					return false;
 				}
-				const int part = t.part;
 				ThroughRaceMenu(Panel::RaceMenuFilm::Slider::kType, part, i, a_final, [part, i]() {
 					if (auto* npc = Npc(); npc && npc->faceData) {
 						npc->faceData->parts[part] = i;
@@ -605,14 +687,26 @@ namespace Lifecast::Edit::Appearance
 					continue;
 				}
 				const auto& list = g_lists.parts[p.key];
-				const int   i = CheckIndex(a_key, a_v, static_cast<int>(list.size()));
-				if (i < 0 || !list[i]) {
-					return false;
+				HeadPart*   pick = nullptr;
+				if (OffList(a_v)) {
+					const auto* b = BeforeOf(a_npc, a_key);
+					if (!b || !b->part) {
+						return false;
+					}
+					pick = b->part;
+					spdlog::info("[look] look-set {}: the off-list value put back ({:08X} '{}')", a_key, pick->GetFormID(),
+						pick->formEditorID.c_str());
+				} else {
+					const int i = CheckIndex(a_key, a_v, static_cast<int>(list.size()));
+					if (i < 0 || !list[i]) {
+						return false;
+					}
+					pick = list[i];
 				}
 				// A part that is missing on either side (no scar worn) goes
 				// through the full redraw: the game's swap wants both.
 				auto* worn = a_npc->GetCurrentHeadPartByType(p.type);
-				a_npc->ChangeHeadPart(list[i]);
+				a_npc->ChangeHeadPart(pick);
 				if (!worn) {
 					a_redraw = true;
 					return true;
@@ -621,17 +715,28 @@ namespace Lifecast::Edit::Appearance
 				if (!pending.shown) {
 					pending.shown = worn;
 				}
-				pending.wanted = list[i];
+				pending.wanted = pick;
 				return true;
 			}
 
 			if (a_key == "hair-color") {
-				const int i = CheckIndex(a_key, a_v, static_cast<int>(g_lists.hairColors.size()));
-				if (i < 0 || !g_lists.hairColors[i]) {
-					return false;
+				RE::BGSColorForm* color = nullptr;
+				if (OffList(a_v)) {
+					const auto* b = BeforeOf(a_npc, a_key);
+					if (!b || !b->hairColor) {
+						return false;
+					}
+					color = b->hairColor;
+					spdlog::info("[look] look-set hair-color: the off-list value put back ({:08X})", color->GetFormID());
+				} else {
+					const int i = CheckIndex(a_key, a_v, static_cast<int>(g_lists.hairColors.size()));
+					if (i < 0 || !g_lists.hairColors[i]) {
+						return false;
+					}
+					color = g_lists.hairColors[i];
 				}
-				a_npc->SetHairColor(g_lists.hairColors[i]);
-				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+				a_npc->SetHairColor(color);
+				if (auto* player = EditedActor::Get()) {
 					player->UpdateHairColor();
 				}
 				return true;
@@ -647,7 +752,8 @@ namespace Lifecast::Edit::Appearance
 					spdlog::warn("[look] look-set hair-rgb: \"v\" is not #RRGGBB - ignored");
 					return false;
 				}
-				auto* form = Core::RaceMenuSync::HairColorForm();
+				// RaceMenu's form is the player's: an NPC gets one of its own.
+				auto* form = EditedActor::IsNpc() ? NpcFace::OwnHairColor(a_npc) : Core::RaceMenuSync::HairColorForm();
 				if (!form) {
 					spdlog::warn("[look] look-set hair-rgb: RaceMenu's hair colour form (000801:RaceMenu.esp) "
 								 "is not loaded - ignored");
@@ -657,13 +763,23 @@ namespace Lifecast::Edit::Appearance
 				form->color.green = color.green;
 				form->color.blue = color.blue;
 				a_npc->SetHairColor(form);
-				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+				if (auto* player = EditedActor::Get()) {
 					player->UpdateHairColor();
 				}
 				return true;
 			}
 
 			if (a_key == "complexion") {
+				if (OffList(a_v)) {
+					const auto* b = BeforeOf(a_npc, a_key);
+					if (!b || !b->complexion) {
+						return false;
+					}
+					a_npc->SetFaceTexture(b->complexion);
+					a_redraw = true;
+					spdlog::info("[look] look-set complexion: the off-list value put back ({:08X})", b->complexion->GetFormID());
+					return true;
+				}
 				const int i = CheckIndex(a_key, a_v, static_cast<int>(g_lists.complexions.size()));
 				if (i < 0 || !g_lists.complexions[i]) {
 					return false;
@@ -753,6 +869,9 @@ namespace Lifecast::Edit::Appearance
 							break;
 						}
 					}
+					if (found < 0 && OffList(a_data["v"])) {
+						break;  // the part in no list: Apply puts it back by -1
+					}
 					if (found < 0) {
 						spdlog::warn("[look] look-set {}: '{}' ({}) is not in the list this race and sex have - ignored",
 							key, name, source);
@@ -772,6 +891,9 @@ namespace Lifecast::Edit::Appearance
 				return;
 			}
 			++g_sets;
+			if (EditedActor::IsNpc() && final) {  // D380: one rebuild when the hand stops
+				Session::RequestRedraw(true);
+			}
 			if (redraw) {
 				Session::RequestRedraw(final);
 			}
@@ -796,6 +918,7 @@ namespace Lifecast::Edit::Appearance
 		void OnOpened()
 		{
 			g_sets = 0;
+			g_before.clear();
 			g_menuListsStale = false;
 			g_lists = {};
 			g_pendingParts.clear();
@@ -829,6 +952,13 @@ namespace Lifecast::Edit::Appearance
 		bool g_installed = false;
 	}
 
+	void Refresh(const char* a_why)
+	{
+		if (Session::MenuOpen() && Panel::IsVisible()) {
+			PushLook(a_why);
+		}
+	}
+
 	void ListsChanged()
 	{
 		g_menuListsStale = true;
@@ -838,7 +968,7 @@ namespace Lifecast::Edit::Appearance
 	void FitToRace(const char* a_why)
 	{
 		auto* npc = Npc();
-		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* player = EditedActor::Get();
 		auto* race = npc ? npc->GetRace() : nullptr;
 		if (!npc || !player || !race) {
 			return;
@@ -946,6 +1076,7 @@ namespace Lifecast::Edit::Appearance
 	// releases declare for it.
 	void ActorChangeHeadPart(RE::Actor* a_actor, RE::BGSHeadPart* a_old, RE::BGSHeadPart* a_new)
 	{
+		LIFECAST_VR_BEFORE("head part change (Actor::ChangeHeadPart, id 26468)");
 		using func_t = void (*)(RE::Actor*, RE::BGSHeadPart*, RE::BGSHeadPart*);
 		static REL::Relocation<func_t> func{ RELOCATION_ID(26468, 27063) };
 		func(a_actor, a_old, a_new);

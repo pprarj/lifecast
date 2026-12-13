@@ -17,6 +17,16 @@
                 "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
                 "ENABLE_SKYRIM_VR": "OFF"
             }
+        },
+        {
+            "name": "vs2022-windows-vr",
+            "displayName": "Visual Studio 2022 (Windows x64) - Skyrim VR DLL",
+            "inherits": "vs2022-windows",
+            "binaryDir": "${sourceDir}/build-vr",
+            "cacheVariables": {
+                "LIFECAST_VR": "ON",
+                "ENABLE_SKYRIM_VR": "ON"
+            }
         }
     ],
     "buildPresets": [
@@ -24,6 +34,12 @@
             "name": "release",
             "displayName": "Release",
             "configurePreset": "vs2022-windows",
+            "configuration": "Release"
+        },
+        {
+            "name": "release-vr",
+            "displayName": "Release - Skyrim VR DLL",
+            "configurePreset": "vs2022-windows-vr",
             "configuration": "Release"
         }
     ]

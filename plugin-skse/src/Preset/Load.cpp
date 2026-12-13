@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Preset/Load.h"
+#include "Edit/EditedActor.h"
 
 #include "Core/RaceMenuSync.h"
 #include "Core/SkeeLink.h"
@@ -9,6 +10,7 @@
 #include "Panel/Bridge.h"
 #include "Preset/Guard.h"
 #include "Preset/Library.h"
+#include "Preset/NpcPreset.h"
 
 #include <atomic>
 #include <thread>
@@ -65,7 +67,7 @@ namespace Lifecast::Preset::Load
 													 { "name", a_name },
 													 { "ok", a_ok },
 													 { "why", a_why },
-													 { "fallback", a_fallback },
+													 { "fallback", a_fallback && !Edit::EditedActor::IsNpc() },  // RaceMenu's page has the player
 													 { "ms", a_ms },
 													 { "late", a_late },
 												 },
@@ -321,8 +323,24 @@ namespace Lifecast::Preset::Load
 				return;
 			}
 
+			if (Edit::EditedActor::IsNpc()) {
+				// RaceMenu's editor loads onto the player, whoever is on screen.
+				const auto start = Clock::now();
+				const auto why = NpcPreset::Apply(name, bytes);
+				if (!why.empty()) {
+					Reply(name, false, why, false);
+					return;
+				}
+				Guard::Forget("another load started");
+				Guard::Remember(name, std::move(bytes));
+				Edit::Session::Replaced("preset loaded");
+				Reply(name, true, {}, false,
+					std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
+				return;
+			}
+
 			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = Edit::EditedActor::Get();
 			if (!vm || !player) {
 				spdlog::warn("[preset-load] no {} - not loaded", vm ? "player" : "Papyrus VM");
 				Reply(name, false, "the game is not ready", true);
@@ -373,7 +391,7 @@ namespace Lifecast::Preset::Load
 			}
 			const auto id = a_id;
 			auto*      vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
-			auto*      player = RE::PlayerCharacter::GetSingleton();
+			auto*      player = Edit::EditedActor::Get();
 			auto*      hairColor = Core::RaceMenuSync::HairColorForm();
 			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback(new Done(id));
 			// CharGen formats "...\Presets\%s.jslot" with the name, so a

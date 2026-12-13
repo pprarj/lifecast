@@ -41,6 +41,7 @@ namespace Lifecast::Panel::Smf::Control
 		std::vector<Pose> g_poses;
 		std::string       g_poseShown;  // the event the list shows; empty is "Pose"
 		std::string       g_poseWhy;
+		bool              g_still = false;  // nothing moves this NPC: no freeze, no poses
 		std::uint32_t     g_answers = 0;
 
 		bool Flag(const json& a_data, const char* a_key, bool a_fallback)
@@ -87,6 +88,39 @@ namespace Lifecast::Panel::Smf::Control
 			}
 			return "Pose";
 		}
+
+		// Freeze, the poses and Stop pose.
+		void DrawMotion()
+		{
+			IG::SameLine();
+			DrawToggle(g_freeze, "Freeze", "Unfreeze", "freeze", "freeze-set");
+			IG::SameLine();
+			IG::SetNextItemWidth(Theme::Px(150.0f));
+			if (IG::BeginCombo("##pose", PoseLabel())) {
+				Common::Popup("poselist");
+				int i = 0;
+				for (const auto& p : g_poses) {
+					IG::PushID(p.event.c_str());
+					if (IG::Selectable(p.label.c_str(), p.event == g_poseShown)) {
+						g_poseShown = p.event;
+						g_poseWhy.clear();
+						Send("pose-play", { { "event", p.event } });
+					}
+					Rect(fmt::format("pose:{}", ++i));
+					IG::PopID();
+				}
+				Common::PopupEnd();
+				IG::EndCombo();
+			}
+			Rect("pose");
+			IG::SameLine();
+			if (IG::Button("Stop pose")) {
+				g_poseShown.clear();
+				g_poseWhy.clear();
+				Send("pose-play", { { "event", "" } });
+			}
+			Rect("pose-stop");
+		}
 	}
 
 	bool Receive(const std::string& a_type, const json& a_data)
@@ -99,6 +133,11 @@ namespace Lifecast::Panel::Smf::Control
 			spdlog::info("[smf] view control: light on {} - the button reads '{}'", g_light.on, g_light.on ? "Light Off" : "Light On");
 		} else if (a_type == "freeze") {
 			g_freeze = { Flag(a_data, "on", false), false };
+			const bool still = Flag(a_data, "still", false);
+			if (g_still && !still) {
+				g_poseWhy.clear();  // the editor was opened again
+			}
+			g_still = still;
 			spdlog::info("[smf] view control: freeze on {} - the button reads '{}'", g_freeze.on, g_freeze.on ? "Unfreeze" : "Freeze");
 		} else if (a_type == "compare") {
 			g_compare = { Flag(a_data, "on", false), false };
@@ -145,41 +184,21 @@ namespace Lifecast::Panel::Smf::Control
 
 	void Draw(float a_left, float a_right)
 	{
+		Common::RowBegin("control");
 		IG::AlignTextToFramePadding();
 		IG::TextDisabled("Character");
+		// RaceMenu's light is the player's: not drawn over an NPC, never
+		// refused in silence (D404). The rest acts on the actor being edited.
 		IG::SameLine();
 		DrawToggle(g_undress, "Undress", "Dress", "undress", "undress-set");
-		IG::SameLine();
-		DrawToggle(g_light, "Light On", "Light Off", "light", "light-set");
-		IG::SameLine();
-		DrawToggle(g_freeze, "Freeze", "Unfreeze", "freeze", "freeze-set");
-		IG::SameLine();
-		IG::SetNextItemWidth(Theme::Px(150.0f));
-		if (IG::BeginCombo("##pose", PoseLabel())) {
-			Common::Popup("poselist");
-			int i = 0;
-			for (const auto& p : g_poses) {
-				IG::PushID(p.event.c_str());
-				if (IG::Selectable(p.label.c_str(), p.event == g_poseShown)) {
-					g_poseShown = p.event;
-					g_poseWhy.clear();
-					Send("pose-play", { { "event", p.event } });
-				}
-				Rect(fmt::format("pose:{}", ++i));
-				IG::PopID();
-			}
-			Common::PopupEnd();
-			IG::EndCombo();
+		if (!Common::NpcMode()) {
+			IG::SameLine();
+			DrawToggle(g_light, "Light On", "Light Off", "light", "light-set");
 		}
-		Rect("pose");
-		IG::SameLine();
-		if (IG::Button("Stop pose")) {
-			g_poseShown.clear();
-			g_poseWhy.clear();
-			Send("pose-play", { { "event", "" } });
+		if (!g_still) {
+			DrawMotion();
 		}
-		Rect("pose-stop");
-		if (g_compareAvailable) {
+		if (g_compareAvailable && !Common::NpcMode()) {
 			IG::SameLine();
 			IG::TextDisabled("|");
 			IG::SameLine();
@@ -205,13 +224,18 @@ namespace Lifecast::Panel::Smf::Control
 			Rect("compare-update");
 			IG::EndDisabled();
 		}
+		Common::RowEnd("control");
 		if (g_compareAvailable && !g_compareWhy.empty()) {
+			Common::RowBegin("compare-why");
 			IG::TextColored(Theme::Color::Warn(), "%s", g_compareWhy.c_str());
 			Rect("compare-why");
+			Common::RowEnd("compare-why");
 		}
 		if (!g_poseWhy.empty()) {
+			Common::RowBegin("pose-why");
 			IG::TextColored(Theme::Color::Warn(), "%s", g_poseWhy.c_str());
 			Rect("pose-why");
+			Common::RowEnd("pose-why");
 		}
 	}
 

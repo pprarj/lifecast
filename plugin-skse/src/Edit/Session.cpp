@@ -2,6 +2,8 @@
 // Lifecast
 
 #include "Edit/Session.h"
+#include "Edit/EditedActor.h"
+#include "Edit/Npc.h"
 
 #include "Panel/Panel.h"
 
@@ -45,7 +47,16 @@ namespace Lifecast::Edit::Session
 			g_redrawPending = false;
 			g_redrawNow = false;
 
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			// D380: an NPC's head is rebuilt through RaceMenu's preset route
+			// (Edit/Npc), not by DoReset3D, which would bring back the head
+			// the game had drawn.
+			if (EditedActor::IsNpc()) {
+				Npc::Rebuild(a_why);
+				RunAll(g_onRedrawn);
+				return;
+			}
+
+			auto* player = EditedActor::Get();
 			if (!player) {
 				spdlog::warn("[redraw] ({}): no player", a_why);
 				return;
@@ -197,6 +208,11 @@ namespace Lifecast::Edit::Session
 
 	void RequestRedraw(bool a_now)
 	{
+		// D380: over an NPC the head is rebuilt once the hand stops, never
+		// while a value is still moving.
+		if (!a_now && EditedActor::IsNpc()) {
+			return;
+		}
 		g_redrawPending = true;
 		if (a_now) {
 			g_redrawNow = true;

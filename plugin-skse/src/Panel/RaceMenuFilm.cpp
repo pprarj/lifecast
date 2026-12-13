@@ -2,6 +2,8 @@
 // Lifecast
 
 #include "Panel/RaceMenuFilm.h"
+#include "Edit/EditedActor.h"
+#include "Edit/NpcSliders.h"
 
 #include "Edit/RacePresets.h"
 
@@ -18,54 +20,6 @@ namespace Lifecast::Panel::RaceMenuFilm
 		{
 			const char* text;
 			int         index;
-		};
-
-		// The game's face sliders by RaceMenu's label, against the faceData
-		// morph they show (TESNPC::FaceData::Morphs). Every pair was read in
-		// game with both sides agreeing.
-		constexpr Label kMorphs[] = {
-			{ "Nose Length", 0 },
-			{ "Nose Height", 1 },
-			{ "Jaw Height", 2 },
-			{ "Jaw Width", 3 },
-			{ "Jaw Forward", 4 },
-			{ "Cheekbone Height", 5 },
-			{ "Cheekbone Width", 6 },
-			{ "Eye Height", 7 },
-			{ "Eye Width", 8 },
-			{ "Brow Height", 9 },
-			{ "Brow Width", 10 },
-			{ "Brow Forward", 11 },
-			{ "Mouth Height", 12 },
-			{ "Mouth Forward", 13 },
-			{ "Chin Width", 14 },
-			{ "Chin Length", 15 },
-			{ "Chin Forward", 16 },
-			{ "Eye Depth", 17 },
-		};
-
-		// The same 18 sliders as the Russian game labels them (read from a
-		// Russian game's film). Matched as a second table so a translated
-		// game still finds them.
-		constexpr Label kMorphsRu[] = {
-			{ "\u0414\u043b\u0438\u043d\u0430 \u043d\u043e\u0441\u0430", 0 },
-			{ "\u0412\u044b\u0441\u043e\u0442\u0430 \u043d\u043e\u0441\u0430", 1 },
-			{ "\u0412\u044b\u0441\u043e\u0442\u0430 \u0447\u0435\u043b\u044e\u0441\u0442\u0438", 2 },
-			{ "\u0428\u0438\u0440\u0438\u043d\u0430 \u0447\u0435\u043b\u044e\u0441\u0442\u0438", 3 },
-			{ "\u0427\u0435\u043b\u044e\u0441\u0442\u044c \u0432\u043f\u0435\u0440\u0435\u0434", 4 },
-			{ "\u0412\u044b\u0441\u043e\u0442\u0430 \u0441\u043a\u0443\u043b", 5 },
-			{ "\u0428\u0438\u0440\u0438\u043d\u0430 \u0441\u043a\u0443\u043b", 6 },
-			{ "\u0412\u044b\u0441\u043e\u0442\u0430 \u0433\u043b\u0430\u0437", 7 },
-			{ "\u0420\u0430\u0441\u0441\u0442\u043e\u044f\u043d\u0438\u0435 \u043c\u0435\u0436\u0434\u0443 \u0433\u043b\u0430\u0437\u0430\u043c\u0438", 8 },
-			{ "\u0412\u044b\u0441\u043e\u0442\u0430 \u0431\u0440\u043e\u0432\u0435\u0439", 9 },
-			{ "\u0428\u0438\u0440\u0438\u043d\u0430 \u0431\u0440\u043e\u0432\u0435\u0439", 10 },
-			{ "\u0411\u0440\u043e\u0432\u0438 \u0432\u043f\u0435\u0440\u0435\u0434", 11 },
-			{ "\u0412\u044b\u0441\u043e\u0442\u0430 \u0433\u0443\u0431", 12 },
-			{ "\u0413\u0443\u0431\u044b \u0432\u043f\u0435\u0440\u0435\u0434", 13 },
-			{ "\u0428\u0438\u0440\u0438\u043d\u0430 \u043f\u043e\u0434\u0431\u043e\u0440\u043e\u0434\u043a\u0430", 14 },
-			{ "\u0414\u043b\u0438\u043d\u0430 \u043f\u043e\u0434\u0431\u043e\u0440\u043e\u0434\u043a\u0430", 15 },
-			{ "\u041f\u043e\u0434\u0431\u043e\u0440\u043e\u0434\u043e\u043a \u0432\u043f\u0435\u0440\u0435\u0434", 16 },
-			{ "\u0413\u043b\u0443\u0431\u0438\u043d\u0430 \u0433\u043b\u0430\u0437\u043d\u0438\u0446", 17 },
 		};
 
 		// The race's preset types, against faceData->parts (nose 0, eyes 2,
@@ -97,16 +51,6 @@ namespace Lifecast::Panel::RaceMenuFilm
 				return true;
 			}
 			return false;
-		}
-
-		int IndexOf(const Label (&a_table)[18], const std::string& a_text)
-		{
-			for (const auto& l : a_table) {
-				if (a_text == l.text) {
-					return l.index;
-				}
-			}
-			return -1;
 		}
 
 		int TypeOf(const std::string& a_text)
@@ -246,7 +190,7 @@ namespace Lifecast::Panel::RaceMenuFilm
 			auto*      ui = RE::UI::GetSingleton();
 			auto       menu = ui ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
 			auto*      movie = menu ? menu->uiMovie.get() : nullptr;
-			auto*      player = RE::PlayerCharacter::GetSingleton();
+			auto*      player = Edit::EditedActor::Get();
 			auto*      npc = player ? player->GetActorBase() : nullptr;
 			auto*      face = npc ? npc->faceData : nullptr;
 			if (!movie || !face) {
@@ -286,10 +230,7 @@ namespace Lifecast::Panel::RaceMenuFilm
 				const auto text = Str(entry, "text");
 				double     want = 0;
 				if (callback == "ChangeDoubleMorph") {
-					int morph = IndexOf(kMorphs, text);
-					if (morph < 0) {
-						morph = IndexOf(kMorphsRu, text);
-					}
+					const int morph = Edit::NpcSliders::MorphIndex(text);
 					// RaceMenu's own sliders come after the game's, and some
 					// repeat a label ("Brow Width"): the first one is the game's.
 					if (morph < 0 || morphsDone[morph]) {
@@ -540,8 +481,21 @@ namespace Lifecast::Panel::RaceMenuFilm
 		}
 	}
 
+	int MorphIndex(const std::string& a_text)
+	{
+		return Edit::NpcSliders::MorphIndex(a_text);
+	}
+
 	void Apply(Slider a_slider, int a_which, double a_value, bool a_final, Done a_done)
 	{
+		// D389: over an NPC the film's callbacks would reshape the player's
+		// head. Not delivered: the caller writes the NPC's base itself.
+		if (Edit::EditedActor::IsNpc()) {
+			if (a_done) {
+				a_done(false, a_final);
+			}
+			return;
+		}
 		bool schedule = false;
 		{
 			std::scoped_lock lock(g_lock);
@@ -595,7 +549,7 @@ namespace Lifecast::Panel::RaceMenuFilm
 		// value the player's edits (or RaceMenu's own ChangeSex) send lands on the name that sits at the same
 		// position in that list: same numbers, other names (a lip value on EXPR_Aah, a chin value on the
 		// eyeballs). The film keeps showing the right values, which is why nothing looks wrong in the panel.
-		// Measured: the 17 names a test save holds are reproduced by this rule, all 17 (Docs/MEDIDO-E31).
+		// Measured: the 17 names a test save holds are reproduced by this rule, all 17.
 		//
 		// What this puts back: after the change, for every position i of the list skee holds, the film's
 		// slider at position i of the target sex's sorted names is sent the value that belongs to the name
@@ -701,7 +655,7 @@ namespace Lifecast::Panel::RaceMenuFilm
 			for (auto& e : g_src.entries) {
 				e.entry = RE::GFxValue();
 			}
-			auto*      player = RE::PlayerCharacter::GetSingleton();
+			auto*      player = Edit::EditedActor::Get();
 			auto*      npc = player ? player->GetActorBase() : nullptr;
 			const auto race = npc && npc->GetRace() ? npc->GetRace()->GetFormID() : 0;
 			const int  sourceSex = npc ? static_cast<int>(npc->GetSex()) : -1;
@@ -1002,6 +956,13 @@ namespace Lifecast::Panel::RaceMenuFilm
 
 	void ChangeSex(bool a_female, std::function<void(bool)> a_done)
 	{
+		if (Edit::EditedActor::IsNpc()) {  // D389: race and sex are not edited on an NPC
+			spdlog::info("[film] ChangeSex refused: the editor is over an NPC");
+			if (a_done) {
+				a_done(false);
+			}
+			return;
+		}
 		auto* tasks = SKSE::GetTaskInterface();
 		if (!tasks) {
 			DoChangeSex(a_female, a_done);
@@ -1038,6 +999,13 @@ namespace Lifecast::Panel::RaceMenuFilm
 
 	void ChangeRace(std::string a_raceName, std::function<void(bool)> a_done)
 	{
+		if (Edit::EditedActor::IsNpc()) {  // D389: race and sex are not edited on an NPC
+			spdlog::info("[film] ChangeRace refused: the editor is over an NPC");
+			if (a_done) {
+				a_done(false);
+			}
+			return;
+		}
 		auto* tasks = SKSE::GetTaskInterface();
 		if (!tasks) {
 			DoChangeRace(a_raceName, a_done);
@@ -1099,6 +1067,9 @@ namespace Lifecast::Panel::RaceMenuFilm
 
 	void Sync()
 	{
+		if (Edit::EditedActor::IsNpc()) {  // D389: the film shows the player; it is not given the NPC's values
+			return;
+		}
 		auto* tasks = SKSE::GetTaskInterface();
 		if (!tasks) {
 			spdlog::warn("[film] no task interface - RaceMenu's sliders keep their old values");

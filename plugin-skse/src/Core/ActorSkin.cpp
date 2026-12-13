@@ -131,7 +131,16 @@ namespace Lifecast::Core::ActorSkin
 		constexpr std::uint32_t kRecSkin = 'SKIN';
 		constexpr std::uint32_t kRecVersion = 1;
 
-		void OnSave(SKSE::SerializationInterface* a_intfc)
+		// Other modules' records in the same co-save (E29: the edited NPCs).
+		struct Extra
+		{
+			ExtraSave   save;
+			ExtraLoad   load;
+			ExtraRevert revert;
+		};
+		std::vector<Extra> g_extra;
+
+		void SaveSkin(SKSE::SerializationInterface* a_intfc)
 		{
 			std::lock_guard l(g_regLock);
 			if (!a_intfc->OpenRecord(kRecSkin, kRecVersion)) {
@@ -150,13 +159,29 @@ namespace Lifecast::Core::ActorSkin
 			spdlog::info("[actor-skin] cosave: saved {} actor(s)", n);
 		}
 
+		void OnSave(SKSE::SerializationInterface* a_intfc)
+		{
+			SaveSkin(a_intfc);
+			for (const auto& e : g_extra) {
+				e.save(a_intfc);
+			}
+		}
+
 		void OnLoad(SKSE::SerializationInterface* a_intfc)
 		{
 			std::uint32_t type = 0, version = 0, length = 0;
 			std::lock_guard l(g_regLock);
 			g_reg.clear();
 			while (a_intfc->GetNextRecordInfo(type, version, length)) {
-				if (type != kRecSkin || version != kRecVersion) {
+				if (type != kRecSkin) {
+					for (const auto& e : g_extra) {
+						if (e.load(a_intfc, type, version, length)) {
+							break;
+						}
+					}
+					continue;
+				}
+				if (version != kRecVersion) {
 					continue;
 				}
 				std::uint32_t n = 0;
@@ -181,10 +206,15 @@ namespace Lifecast::Core::ActorSkin
 			}
 		}
 
-		void OnRevert(SKSE::SerializationInterface*)
+		void OnRevert(SKSE::SerializationInterface* a_intfc)
 		{
-			std::lock_guard l(g_regLock);
-			g_reg.clear();
+			{
+				std::lock_guard l(g_regLock);
+				g_reg.clear();
+			}
+			for (const auto& e : g_extra) {
+				e.revert(a_intfc);
+			}
 		}
 
 		void RemoveManaged(Skee::IOverrideInterface* a_ovr, RE::Actor* a_actor, bool a_female)
@@ -403,6 +433,11 @@ namespace Lifecast::Core::ActorSkin
 		s->SetLoadCallback(OnLoad);
 		s->SetRevertCallback(OnRevert);
 		spdlog::info("[actor-skin] cosave registered");
+	}
+
+	void AddCosaveRecord(ExtraSave a_save, ExtraLoad a_load, ExtraRevert a_revert)
+	{
+		g_extra.push_back({ a_save, a_load, a_revert });
 	}
 
 	void ReapplyAll(const char* a_why)

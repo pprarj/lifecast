@@ -33,7 +33,7 @@ const LifecastGroups = (() => {
     // Race is the race picker (racesex.js), and still holds RaceMenu's
     // doors (delegate) that have no public way in yet (D125).
     { title: "Race", test: (key) => key === "race" || key === "delegate" },
-    { title: "Settings", footer: true, test: (key) => key === "actor-key" || key === "debug" || key === "debug:tuning" || key === "debug:likeness" },
+    { title: "Settings", footer: true, test: (key) => key === "actor-key" || key === "npc-key" || key === "debug" || key === "debug:tuning" || key === "debug:likeness" },
     { title: "Presets", quick: true, test: (key) => key === "presets" },
     // The Likeness section exists only while the DLL says the Likeness is ready (likeness.js).
     { title: "Likeness", quick: true, test: (key) => key === "likeness" },
@@ -50,7 +50,10 @@ const LifecastGroups = (() => {
     return hit ? hit.title : null;
   }
 
-  LifecastControls.setGroups(groupOf);
+  // What only the player has, and so is not drawn over an NPC (D389).
+  const PLAYER_ONLY = ["tints", "face:RacePresets", "sex", "race", "delegate", "likeness", "debug:likeness"];
+
+  LifecastControls.setGroups(groupOf, (key) => PLAYER_ONLY.indexOf(key) >= 0);
 
   // The order, category by category. Without a declared place a section
   // mounted on the DLL's own time (OBody, the paint overlays, a mod's morph
@@ -70,6 +73,7 @@ const LifecastGroups = (() => {
     "presets",
     "likeness",
     "actor-key",
+    "npc-key",
     "debug:likeness",
     "debug:tuning",
     "debug",

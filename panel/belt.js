@@ -54,9 +54,32 @@ const LifecastBelt = (() => {
     return Array.prototype.slice.call(host.querySelectorAll(":scope > .section"));
   }
 
+  // The sections on the page for the character on screen: over an NPC the
+  // player's own are not drawn, and neither listed nor counted.
+  function drawn() {
+    return sections().filter((s) => LifecastControls.drawn(s));
+  }
+
   // data-group is written by controls.js's arrange(), from groups.js.
   function inCat(name) {
-    return sections().filter((s) => s.dataset.group === name);
+    return drawn().filter((s) => s.dataset.group === name);
+  }
+
+  // The rows a category's number counts. Over an NPC a list with nothing to
+  // choose from (data-empty, never drawn) does not count either.
+  function rowsIn(list) {
+    const rows = document.body.classList.contains("npc-mode") ? '.slider:not([data-empty="1"])' : ".slider";
+    return list.reduce((t, s) => t + s.querySelectorAll(rows).length, 0);
+  }
+
+  // What each category button says now: over an NPC one left with no
+  // section is not drawn, as in the SMF view.
+  function counts() {
+    const npc = document.body.classList.contains("npc-mode");
+    return LifecastGroups.names.concat(["All"]).map((name) => {
+      const list = name === "All" ? drawn() : inCat(name);
+      return { name: name, n: rowsIn(list), shown: !npc || name === "All" || list.length > 0 };
+    });
   }
 
   // The categories ride a strip that scrolls (D146): an arrow on each side,
@@ -383,7 +406,7 @@ const LifecastBelt = (() => {
   function shape() {
     unshape();
     const taken = new Set();
-    const flat = sections().filter((s) => s.classList.contains("is-flat"));
+    const flat = drawn().filter((s) => s.classList.contains("is-flat"));
     // Everything that can be named, per section, in document order.
     const lines = []; // { sec, el, name, head, block }
     for (const s of flat) {
@@ -414,7 +437,7 @@ const LifecastBelt = (() => {
       const at = slot(i);
       if (kind === "sex") {
         const s = host.querySelector(':scope > .section[data-key="sex"]');
-        if (s) {
+        if (s && LifecastControls.drawn(s)) {
           s.style.order = String(at);
           mark(s, "all-item");
           taken.add(s);
@@ -489,7 +512,7 @@ const LifecastBelt = (() => {
         n += 1;
       }
     }
-    for (const s of sections()) {
+    for (const s of drawn()) {
       if (!s.classList.contains("is-flat") && !s.classList.contains("is-off") && !taken.has(s)) {
         s.style.order = String(TAIL + n * 10);
         mark(s, "all-item");
@@ -501,6 +524,14 @@ const LifecastBelt = (() => {
   function apply() {
     ui.results = filtering();
     unshape();
+    const numbers = new Map(counts().map((c) => [c.name, c]));
+    if (ui.cat && numbers.has(ui.cat) && !numbers.get(ui.cat).shown) {
+      ui.cat = null; // the open category has nothing over this NPC
+    }
+    if (ui.cat && !inCat(ui.cat).some((s) => s.dataset.key === ui.region)) {
+      const first = inCat(ui.cat)[0];
+      ui.region = first ? first.dataset.key : ui.region;
+    }
     const wide = ui.all || ui.results;
     const region = !wide && !!ui.cat;
     if (region && ui.region) {
@@ -516,11 +547,11 @@ const LifecastBelt = (() => {
       s.classList.toggle("is-flat", ui.all && !!s.querySelector(".slider"));
     }
     for (const [name, b] of buttons) {
-      const n = name === "All" ? host.querySelectorAll(".slider").length
-        : inCat(name).reduce((t, s) => t + s.querySelectorAll(".slider").length, 0);
+      const number = numbers.get(name);
       const count = b.querySelector(".belt-count");
-      if (count) {
-        count.textContent = n > 0 ? String(n) : "";
+      if (count && number) {
+        count.textContent = number.n > 0 ? String(number.n) : "";
+        b.hidden = !number.shown;
       }
       const on = name === "All" ? ui.all && !ui.results : name === ui.cat && !wide;
       b.classList.toggle("is-on", on);
@@ -559,6 +590,9 @@ const LifecastBelt = (() => {
   // Measured in the E5 probe at 1280x720: the wide row needs 1456 px at 80%
   // and leaves the name field 18 px; folded, it fits up to 120%. A name
   // field under NAME_MIN counts as not fitting even when nothing overflows.
+  // Over an NPC the name field is not drawn (D416) and the NPC bar takes its
+  // place: then the bar counts, and it is short when its two buttons and
+  // NAME_MIN of the name beside them do not fit.
   //
   // The strip counts for its DECLARED minimum (the arrows plus the CSS
   // min-width of .belt-track), never for its content: with the strip
@@ -591,6 +625,19 @@ const LifecastBelt = (() => {
   // gives way when the screen is short, and never the buttons beside it.
   const panel = document.getElementById("panel");
 
+  function squeezed() {
+    if (name && name.offsetParent !== null) {
+      return name.getBoundingClientRect().width < NAME_MIN;
+    }
+    const bar = document.getElementById("npc-bar");
+    if (!bar || bar.hidden || bar.offsetParent === null) {
+      return false;
+    }
+    const buttons = bar.querySelector(".npc-buttons");
+    const need = (buttons ? buttons.getBoundingClientRect().width : 0) + NAME_MIN;
+    return bar.getBoundingClientRect().width < need;
+  }
+
   function fit() {
     prev.hidden = next.hidden = true;
     root.removeAttribute("data-belt-narrow");
@@ -600,7 +647,7 @@ const LifecastBelt = (() => {
     }
     const need = cells.reduce((t, el) => t + el.scrollWidth, 0) + min;
     const narrow = need > window.innerWidth ||
-      (!!name && name.getBoundingClientRect().width < NAME_MIN);
+      squeezed();
     root.toggleAttribute("data-belt-narrow", narrow);
     reach();
   }
@@ -648,6 +695,9 @@ const LifecastBelt = (() => {
     });
   }).observe(host, { childList: true, subtree: true });
 
+  // The editor went from the player to an NPC, or back (npc.js).
+  document.addEventListener("lifecast-npc-mode", apply);
+
   if (search) {
     search.addEventListener("input", apply);
   }
@@ -661,6 +711,7 @@ const LifecastBelt = (() => {
     choose: choose,
     chooseRegion: chooseRegion,
     openRegion: openRegion,
+    counts: counts,
     state: () => ({ cat: ui.cat, region: ui.region, all: ui.all, results: ui.results }),
   };
 })();

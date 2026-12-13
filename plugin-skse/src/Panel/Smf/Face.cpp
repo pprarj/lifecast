@@ -11,6 +11,7 @@
 #include "SKSEMenuFramework/SKSEMenuFramework.h"
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdlib>
 #include <map>
@@ -319,10 +320,12 @@ namespace Lifecast::Panel::Smf::Face
 			return "Look";
 		}
 
-		// A list's place, for the history: null while the list rests on no entry.
+		// A list's place, for the history. A list that rests on no entry holds a
+		// value in no list (a package face, D392): -1, which the DLL puts back.
+		// Null only while there is no list at all.
 		json Place(const List& a_l)
 		{
-			return a_l.index >= 0 ? json(a_l.index) : json();
+			return a_l.index >= 0 ? json(a_l.index) : a_l.count > 0 ? json(-1) : json();
 		}
 
 		// Puts a list back on an entry, as its arrows do.
@@ -349,7 +352,10 @@ namespace Lifecast::Panel::Smf::Face
 			if (a_l.index >= 0) {
 				return a_l.index;
 			}
-			return a_l.color.empty() ? json() : json(a_l.color);
+			if (!a_l.color.empty()) {
+				return a_l.color;
+			}
+			return a_l.count > 0 || !a_l.swatches.empty() ? json(-1) : json();  // in no list (D392)
 		}
 
 		void ApplyHair(const json& a_v)
@@ -357,7 +363,7 @@ namespace Lifecast::Panel::Smf::Face
 			auto& l = g_lists["hair-color"];
 			if (a_v.is_number_integer()) {
 				l.index = a_v.get<int>();
-				if (l.index < static_cast<int>(l.swatches.size())) {
+				if (l.index >= 0 && l.index < static_cast<int>(l.swatches.size())) {
 					l.color = l.swatches[l.index];
 				}
 				SendLook("hair-color", l.index, true);
@@ -381,6 +387,24 @@ namespace Lifecast::Panel::Smf::Face
 			g_weight.v = a_v.get<float>();
 			g_weight.active = false;
 			SendLook("weight", g_weight.v, true);
+		}
+
+		// One press of the weight's < or > (1.8.0 E17): one unit, as the
+		// page's weight row (look.js, button 1). Sent once as final, one
+		// history entry.
+		void StepWeight(float a_dir)
+		{
+			if (g_weight.active) {
+				return;
+			}
+			const float v = (std::clamp)(std::round(g_weight.v + a_dir), g_weight.min, g_weight.max);
+			if (v == g_weight.v) {
+				return;
+			}
+			const float was = g_weight.v;
+			g_weight.v = v;
+			SendLook("weight", g_weight.v, true);
+			History::Record("Weight", was, g_weight.v, [](const json& a_v) { ApplyWeight(a_v); });
 		}
 
 		bool ParseHex(std::string_view a_text, float a_rgb[3])
@@ -430,7 +454,9 @@ namespace Lifecast::Panel::Smf::Face
 			IG::SameLine();
 			IG::SetNextItemWidth(-1.0f);
 			int v = a_l.dragged >= 0 ? a_l.dragged : (std::max)(a_l.index, 0);
-			const auto format = a_l.index < 0 && a_l.dragged < 0 ? std::string("-- / %d") :
+			// Off the list (index -1, D392): "--" and the list's last place, not the
+			// value the slider rests on.
+			const auto format = a_l.index < 0 && a_l.dragged < 0 ? fmt::format("-- / {}", (std::max)(last, 0)) :
 			                                                       fmt::format("%d / {}", last);
 			if (IG::SliderInt("##index", &v, 0, (std::max)(last, 0), format.c_str())) {
 				a_l.dragged = v;
@@ -619,7 +645,12 @@ namespace Lifecast::Panel::Smf::Face
 		const std::string_view key(a_key);
 		if (key == "weight" && g_weight.present) {
 			Theme::Group("Weight");
-			IG::SetNextItemWidth(-1.0f);
+			if (IG::ArrowButton("##weight-down", IG::ImGuiDir_Left)) {
+				StepWeight(-1.0f);
+			}
+			Rect("look:weight:down");
+			IG::SameLine();
+			IG::SetNextItemWidth(-(IG::GetFrameHeight() + IG::GetStyle()->ItemSpacing.x));
 			float       v = g_weight.v;
 			const float was = g_weight.v;
 			if (IG::SliderFloat("##weight", &v, g_weight.min, g_weight.max, "%.0f")) {
@@ -643,6 +674,11 @@ namespace Lifecast::Panel::Smf::Face
 			} else if (!IG::IsItemActive()) {
 				g_weight.active = false;
 			}
+			IG::SameLine();
+			if (IG::ArrowButton("##weight-up", IG::ImGuiDir_Right)) {
+				StepWeight(1.0f);
+			}
+			Rect("look:weight:up");
 			IG::Separator();
 			return;
 		}
@@ -654,6 +690,8 @@ namespace Lifecast::Panel::Smf::Face
 			if (!l.present || l.count == 0) {
 				return;
 			}
+			const bool           shape = key == "nose-type" || key == "eye-shape" || key == "mouth-shape";
+			const Common::Greyed greyed(shape && Common::ShapeLocked());
 			Theme::Group(r.label);
 			if (!l.name.empty() && l.index >= 0) {
 				IG::SameLine();

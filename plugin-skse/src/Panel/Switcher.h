@@ -47,6 +47,10 @@ namespace Lifecast::Panel::Switcher
 	// its card, and F4 brings the Lifecast back. Only from the Lifecast.
 	void ShowPortraits();
 
+	// D389: opens the editor as typing showracemenu does - at once with no
+	// console, or once the console has closed. a_why is logged.
+	void OpenEditorSoon(const char* a_why);
+
 	// The Switcher's input sink, as an address to compare against the input
 	// manager's list (a diagnostic of the sink order; never dereferenced).
 	const void* InputSinkAddress();

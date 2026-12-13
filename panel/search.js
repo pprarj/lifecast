@@ -65,6 +65,9 @@
     let totalSections = 0;
 
     host.querySelectorAll(":scope > .section").forEach((section) => {
+      if (!LifecastControls.drawn(section)) {
+        return; // over an NPC: the player's, not on the page
+      }
       // .slider at any depth under this section's body - sliders.js and
       // tints.js hang rows off an intermediate div (E1) - but stopping at
       // the nearest .section ancestor keeps a future nested section's own
@@ -140,7 +143,7 @@
     const groupVisible = new Map();
     host.querySelectorAll(":scope > .section").forEach((s) => {
       const g = s.dataset.group;
-      if (!g) {
+      if (!g || !LifecastControls.drawn(s)) {
         return;
       }
       if (!s.hidden || !groupVisible.has(g)) {
@@ -174,6 +177,9 @@
     attributes: true,
     attributeFilter: ["data-changed"],
   });
+
+  // The editor went from the player to an NPC, or back (npc.js).
+  document.addEventListener("lifecast-npc-mode", apply);
 
   apply();
 })();

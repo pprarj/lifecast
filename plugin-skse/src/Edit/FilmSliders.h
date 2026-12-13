@@ -41,6 +41,13 @@
 // screen (a mod registers its tab a moment after the menu opens, and changing
 // the sex makes it register a different list under the same key).
 //
+// OVER AN NPC (D389, D427). The film's rows act on the player, whoever is
+// being edited, so nothing is written through it. The game's face morphs go
+// to the NPC's base; height, scales and the body sliders of the mods listed in
+// NpcShapeTables.h are made here from that list, written to the NPC through
+// RaceMenu's interfaces under the mod's key, and read back from there. A mod's
+// tab that is not in the list is left out. The page sees the same messages.
+//
 // Messages (see Panel/Bridge.h for the envelope):
 //
 //   page -> dll  "sliders-get"    {}
@@ -51,7 +58,9 @@
 //                 kind: "engine" | "skee" | "skee-whole" | "plugin"; tab: a tab id or "";
 //                 value: null when the film holds no usable number
 //   dll -> page  "slider-values"  { "values": { k: value, ... } }   - only what moved
-//   page -> dll  "slider-set"     { "k": key, "v": value, "final": bool }
+//   page -> dll  "slider-set"     { "k": key, "v": value, "final": bool, "back": bool }
+//                 back: the history puts the value back (undo, redo); it only
+//                 matters to a "Reset" over an NPC (NpcShape::ResetTrail)
 //   page -> dll  "sliders-drawn"  { "rows", "sections": { key: n }, "notDrawn": [ k, ... ] }
 //                 logged as it comes: what the page did with the last list.
 

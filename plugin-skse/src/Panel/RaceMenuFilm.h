@@ -53,6 +53,10 @@ namespace Lifecast::Panel::RaceMenuFilm
 	// film is made visible again.
 	void Sync();
 
+	// D389: the face morph (TESNPC::FaceData::morphs index, 0 to 17) a slider
+	// of the film's engine list stands for, by its text; -1 when it is none.
+	int MorphIndex(const std::string& a_text);
+
 	// Queued on the UI thread; returns at once. Call when the panel comes back
 	// on screen. Reads RaceMenu's own Presets slider and, if the player moved it
 	// while the panel was away, calls a_found with the preset index it rests on

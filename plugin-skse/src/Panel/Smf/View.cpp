@@ -12,10 +12,12 @@
 #include "Panel/Smf/Groups.h"
 #include "Panel/Smf/History.h"
 #include "Panel/Smf/Keys.h"
+#include "Panel/Smf/Mouse.h"
 #include "Panel/Smf/Presets.h"
 #include "Panel/Smf/Skin.h"
 #include "Panel/Smf/Theme.h"
 
+#include "Edit/NpcProtocol.h"
 #include "Panel/Bridge.h"
 #include "Version.h"
 
@@ -111,6 +113,7 @@ namespace Lifecast::Panel::Smf
 		struct StageState
 		{
 			bool        ready = false;
+			bool        npc = false;     // the view goes around an NPC (D442)
 			bool        free = false;
 			bool        forced = false;  // the comparison holds the free camera on
 			bool        lock = true;     // absent is on, as stage.js reads it
@@ -145,6 +148,22 @@ namespace Lifecast::Panel::Smf
 		// (measured), and held under the lock all the same.
 		std::mutex                                g_mx;
 		bool                                      g_helloed = false;
+
+		// D389: the editor over an NPC (npc.js on the page).
+		struct NpcView
+		{
+			bool        on = false;
+			std::string name;
+			std::string ref;
+			bool        generic = false;
+			bool        sharedFace = false;
+			bool        shape = true;  // the face can be reshaped (D392); else shapeWhy says why not
+			bool        leaving = false;
+			std::string shapeWhy;
+			std::string note;
+		};
+		NpcView           g_npc;
+		std::atomic<bool> g_npcOn{ false };
 		std::string                               g_dll = "?";
 		bool                                      g_compatible = true;
 		bool                                      g_visible = false;
@@ -177,6 +196,9 @@ namespace Lifecast::Panel::Smf
 		Box                                       g_popup;
 		bool                                      g_havePopup = false;
 		bool                                      g_inPopup = false;
+		std::unordered_map<std::string, float>    g_rowWidth;         // a centred row's width, last frame (RowEnd)
+		float                                     g_rowLeft = 0.0f;
+		bool                                      g_arrowUsed = false;  // a row took this frame's arrow (ArrowUsed)
 		std::uint32_t                             g_received = 0;
 		std::uint32_t                             g_ignored = 0;
 		std::vector<Door>                         g_doors;            // "In RaceMenu": the fixed rows, then the live ones
@@ -231,6 +253,8 @@ namespace Lifecast::Panel::Smf
 		std::atomic_int g_gmDown = 0;
 		std::atomic_int g_gmUp = 0;
 		std::atomic_int g_gmWheel = 0;  // notches, up positive
+		std::atomic_bool g_gmOver = false;  // the game's cursor is on one of the view's windows
+		StagePress       g_press;
 		Clock::time_point g_sliderSent{};
 		// RaceMenu's zoom is a toggle the DLL asks for (Stage.cpp OnZoom) and
 		// cannot read back, so the view keeps no guess of it: one neutral label,
@@ -528,14 +552,15 @@ namespace Lifecast::Panel::Smf
 				}
 				return;
 			}
+			const bool same = !g_signature.empty();
 			g_signature = std::move(sig);
 
 			// A rebuilt list keeps each row's baseline: it is the first number
 			// the row ever received, and a new list of the same sliders is not
-			// a new first number.
+			// a new first number. Another character's list is (npc-state).
 			std::unordered_map<std::string, float> baselines;
 			for (const auto& s : g_sliders) {
-				if (s.hasInitial) {
+				if (same && s.hasInitial) {
 					baselines[s.k] = s.initial;
 				}
 			}
@@ -562,7 +587,9 @@ namespace Lifecast::Panel::Smf
 				row.text = s.value("text", std::string());
 				row.min = Num(s, "min", 0.0f);
 				row.max = Num(s, "max", 1.0f);
-				row.step = Num(s, "step", 0.01f);
+				// The game's 18 move by a hundredth, as the page's (sliders.js
+				// makeRow): RaceMenu's own tenth made a press 0.5 (1.8.0 E23).
+				row.step = row.kind == "engine" ? 0.01f : Num(s, "step", 0.01f);
 				if (row.max <= row.min) {
 					row.max = row.min + 1.0f;
 				}
@@ -637,7 +664,7 @@ namespace Lifecast::Panel::Smf
 		{
 			const auto now = Clock::now();
 			const char* what = "ignored (the stage is not ready)";
-			if (g_stage.ready && g_stage.free) {
+			if (g_stage.ready && g_stage.free && !g_stage.npc) {
 				what = "ignored (free mode)";
 			} else if (g_stage.ready && now - g_laltZoomAt < std::chrono::milliseconds(400)) {
 				what = "ignored (within 400 ms of the last)";
@@ -670,9 +697,13 @@ namespace Lifecast::Panel::Smf
 		{
 			Send("settings-get");
 			Send("actor-key-get");
+			if constexpr (Edit::NpcProtocol::kInThisDll) {
+				Send("npc-key-get");
+			}
 			Send("racemenu-categories-get");
 			Send("sliders-get");
 			Send("stage-get");
+			Send("npc-get");
 			Control::Ask();
 			Face::Ask();
 			Skin::Ask();
@@ -750,6 +781,55 @@ namespace Lifecast::Panel::Smf
 
 		// The tuning knobs, only when a development DLL sends "tuning"
 		// (stage.js renderTuning): one field per number, sent when it is left.
+		// D389: who is edited, the notice for a generic NPC, Cancel and Finish.
+		void NpcLeave(const char* a_type)
+		{
+			if (g_npc.leaving) {
+				return;
+			}
+			g_npc.leaving = true;
+			spdlog::info("[smf] view: {}", a_type);
+			Send(a_type);
+		}
+
+		void DrawNpcBar()
+		{
+			IG::AlignTextToFramePadding();
+			IG::Text("Editing %s (%s)", g_npc.name.empty() ? "a character" : g_npc.name.c_str(), g_npc.ref.c_str());
+			if (g_npc.generic || g_npc.sharedFace || !g_npc.note.empty()) {
+				std::string tip;
+				if (g_npc.generic) {
+					tip += "This is a generic character: there are others like it, and your changes are lost when it respawns. ";
+				}
+				if (g_npc.sharedFace) {
+					tip += "This character takes its face from another one. Only this character is changed. ";
+				}
+				tip += g_npc.note;
+				IG::SameLine();
+				IG::TextColored(Theme::Color::Bad(), "(!)");
+				IG::SetItemTooltip("%s", tip.c_str());
+			}
+			IG::SameLine();
+			if (g_npc.leaving) {
+				IG::BeginDisabled(true);
+			}
+			if (IG::Button("Cancel##npc")) {
+				NpcLeave("npc-cancel");
+			}
+			Rect("npc-cancel");
+			IG::SameLine();
+			if (IG::Button("Finish##npc")) {
+				NpcLeave("npc-finish");
+			}
+			Rect("npc-finish");
+			if (g_npc.leaving) {
+				IG::EndDisabled();
+			}
+			if (!g_npc.shape) {
+				IG::TextColored(Theme::Color::Bad(), "%s", g_npc.shapeWhy.c_str());
+			}
+		}
+
 		void DrawTuning()
 		{
 			if (!g_stage.tuning.is_object()) {
@@ -780,13 +860,25 @@ namespace Lifecast::Panel::Smf
 		// the first row (D130), the camera on the second, with undo and redo.
 		void DrawStage()
 		{
+			// Every row centred in the bar, as the page's (1.8.0 E23).
+			using Common::RowBegin;
+			using Common::RowEnd;
 			Control::Draw(g_frameLeft, g_frameRight);
 			if (!g_stage.ready) {
-				IG::TextDisabled("Character view unavailable%s%s", g_stage.why.empty() ? "" : ": ", g_stage.why.c_str());
+				// D404: over an NPC the line saying so is not drawn; undo and redo
+				// stay. The camera row comes once the view is on the NPC (D442).
+				if (!Common::NpcMode()) {
+					RowBegin("unavailable");
+					IG::TextDisabled("Character view unavailable%s%s", g_stage.why.empty() ? "" : ": ", g_stage.why.c_str());
+					RowEnd("unavailable");
+				}
+				RowBegin("history");
 				History::DrawButtons();
+				RowEnd("history");
 				return;
 			}
 			const auto& s = g_stage;
+			RowBegin("camera");
 			IG::AlignTextToFramePadding();
 			IG::TextDisabled("Turn");
 			IG::SameLine();
@@ -800,17 +892,29 @@ namespace Lifecast::Panel::Smf
 			Bar();
 			IG::TextDisabled("Camera");
 			IG::SameLine();
+			// Over an NPC (D442) the same row without the free camera, the lock
+			// and the tilt, and with the swap between the face and the body.
 			const std::string mode =
 				std::string("Free camera: ") + (s.free ? "on" : "off") + (s.forced ? " (comparison)" : "") + "##mode";
-			if (StageButton(mode.c_str(), "mode", s.forced, "Standard is RaceMenu's two positions; free is every move")) {
+			const auto zoomButton = [](const char* a_tip) {
+				if (StageButton("Zoom##stage", "zoom", false, a_tip)) {
+					Send("stage-zoom", { { "from", "button" } });
+					++g_zooms;
+				}
+			};
+			if (s.npc) {
+				zoomButton("The face or the whole body (LAlt)");
+			} else if (StageButton(mode.c_str(), "mode", s.forced, "Standard is RaceMenu's two positions; free is every move")) {
 				Send("stage-mode", { { "free", !s.free } });
 			}
 			if (s.free) {
-				IG::SameLine();
-				const std::string lock = std::string("Lock on character: ") + (s.lock ? "on" : "off") + "##lock";
-				if (StageButton(lock.c_str(), "lock", s.forced,
-						"On, the camera keeps the character framed as she moves; off, it stays where you put it")) {
-					Send("stage-lock", { { "on", !s.lock } });
+				if (!s.npc) {
+					IG::SameLine();
+					const std::string lock = std::string("Lock on character: ") + (s.lock ? "on" : "off") + "##lock";
+					if (StageButton(lock.c_str(), "lock", s.forced,
+							"On, the camera keeps the character framed as she moves; off, it stays where you put it")) {
+						Send("stage-lock", { { "on", !s.lock } });
+					}
 				}
 				Bar();
 				IG::TextDisabled("Zoom");
@@ -852,13 +956,14 @@ namespace Lifecast::Panel::Smf
 				}
 			} else {
 				IG::SameLine();
-				if (StageButton("Zoom##stage", "zoom", false, "RaceMenu's own zoom, far and near (LAlt)")) {
-					Send("stage-zoom", { { "from", "button" } });
-					++g_zooms;
-				}
+				zoomButton("RaceMenu's own zoom, far and near (LAlt)");
 			}
+			RowEnd("camera");
+			RowBegin("readout");
 			IG::AlignTextToFramePadding();
-			if (s.free) {
+			if (s.npc) {
+				IG::TextDisabled("turn %.0f deg  |  distance %.0f  |  height %.0f", s.turn, s.distance, s.lift);
+			} else if (s.free) {
 				const std::string tilt = s.tilt ? fmt::format("  |  tilt {:.0f} deg", s.tiltDeg) : std::string();
 				IG::TextDisabled("turn %.0f deg  |  distance %.0f  |  height %.0f  |  pan %.0f%s", s.turn, s.distance, s.lift,
 					s.pan, tilt.c_str());
@@ -870,6 +975,7 @@ namespace Lifecast::Panel::Smf
 			Bar();
 			History::DrawButtons();
 			DrawTuning();
+			RowEnd("readout");
 		}
 
 		// Puts a slider back from the history: its value here, and the same
@@ -886,7 +992,7 @@ namespace Lifecast::Panel::Smf
 				s.has = true;
 				s.active = false;
 			}
-			Send("slider-set", { { "k", a_k }, { "v", v }, { "final", true } });
+			Send("slider-set", { { "k", a_k }, { "v", v }, { "final", true }, { "back", true } });
 		}
 
 		void RecordSlider(const Slider& a_s, float a_before, float a_after)
@@ -895,8 +1001,43 @@ namespace Lifecast::Panel::Smf
 			History::Record(a_s.label, a_before, a_after, [k](const json& a_v) { ApplySlider(k, a_v); });
 		}
 
+		// A value held to the range and rounded to the row's step, as the
+		// page's input does for a drag, a press and a typed number (1.8.0 E23).
+		float Snap(const Slider& a_s, float a_v)
+		{
+			float v = a_v;
+			if (a_s.step > 0.0f) {
+				v = std::round(v / a_s.step) * a_s.step;
+			}
+			return (std::clamp)(v, a_s.min, a_s.max);
+		}
+
+		// One press of the row's < or > (1.8.0 E17), as the page's stepBy
+		// (controls.js) with the page's press size (sliders.js): five steps on
+		// a row of more than ten, one step on a shorter one. Rounded to the
+		// step, held to the range, sent once as final, one history entry.
+		void StepRow(Slider& a_s, int a_dir)
+		{
+			if (a_s.step <= 0.0f || a_s.active) {
+				return;
+			}
+			const float steps = (a_s.max - a_s.min) / a_s.step;
+			const float press = steps > 10.0f ? a_s.step * 5.0f : a_s.step;
+			const float v = Snap(a_s, a_s.v + static_cast<float>(a_dir) * press);
+			if (v == a_s.v) {
+				return;
+			}
+			const float was = a_s.v;
+			a_s.v = v;
+			Send("slider-set", { { "k", a_s.k }, { "v", a_s.v }, { "final", true } });
+			RecordSlider(a_s, was, a_s.v);
+		}
+
+		// Over an NPC whose face can not be reshaped, the game's face sliders are
+		// greyed; the body's are not (D427).
 		void DrawRow(Slider& a_s)
 		{
+			const Common::Greyed greyed(a_s.kind == "engine" && Common::ShapeLocked());
 			IG::PushID(a_s.k.c_str());
 			IG::TextUnformatted(a_s.shown.c_str());
 			if (!a_s.has) {
@@ -906,11 +1047,19 @@ namespace Lifecast::Panel::Smf
 				return;
 			}
 			const char* format = a_s.step >= 1.0f ? "%.0f" : "%.2f";
-			IG::SetNextItemWidth(-Theme::Px(70.0f));
+			// < slider > typed, as the page's row (controls.js). The > and its
+			// spacing come out of the slider's width, beside the typed box's.
+			const float arrow = IG::GetFrameHeight() + IG::GetStyle()->ItemSpacing.x;
+			if (IG::ArrowButton("##down", IG::ImGuiDir_Left)) {
+				StepRow(a_s, -1);
+			}
+			Rect("down:" + a_s.k);
+			IG::SameLine();
+			IG::SetNextItemWidth(-(Theme::Px(70.0f) + arrow));
 			float       v = a_s.v;
 			const float was = a_s.v;
 			if (IG::SliderFloat("##v", &v, a_s.min, a_s.max, format)) {
-				a_s.v = v;
+				a_s.v = Snap(a_s, v);
 				a_s.active = true;
 				const auto now = Clock::now();
 				if (now - g_sliderSent >= kSendEvery) {
@@ -919,6 +1068,11 @@ namespace Lifecast::Panel::Smf
 				}
 			}
 			Rect("s:" + a_s.k);
+			// The arrow keys over the slider under the mouse are its < and >
+			// (1.8.0 E17): read in this view's own window only, never while a
+			// field takes typing. SMF's keyboard navigation is a setting of
+			// the context every SMF window shares, so it is not switched on.
+			const bool hovered = IG::IsItemHovered();
 			if (IG::IsItemActivated()) {
 				a_s.before = was;
 			}
@@ -929,6 +1083,25 @@ namespace Lifecast::Panel::Smf
 			} else if (!IG::IsItemActive()) {
 				a_s.active = false;
 			}
+			if (hovered && !a_s.active) {
+				const auto* io = IG::GetIO();
+				if (io && !io->WantTextInput && !io->KeyCtrl && !io->KeyAlt) {
+					if (IG::IsKeyPressed(IG::ImGuiKey_LeftArrow)) {
+						g_arrowUsed = true;
+						StepRow(a_s, -1);
+						spdlog::info("[smf] key left over {} -> {}", a_s.k, a_s.v);
+					} else if (IG::IsKeyPressed(IG::ImGuiKey_RightArrow)) {
+						g_arrowUsed = true;
+						StepRow(a_s, 1);
+						spdlog::info("[smf] key right over {} -> {}", a_s.k, a_s.v);
+					}
+				}
+			}
+			IG::SameLine();
+			if (IG::ArrowButton("##up", IG::ImGuiDir_Right)) {
+				StepRow(a_s, 1);
+			}
+			Rect("up:" + a_s.k);
 			IG::SameLine();
 			IG::SetNextItemWidth(Theme::Px(62.0f));
 			if (IG::InputTextWithHint("##typed", "type", a_s.typed, sizeof(a_s.typed),
@@ -939,7 +1112,7 @@ namespace Lifecast::Panel::Smf
 				const float t = std::strtof(a_s.typed, &end);
 				if (end && end != a_s.typed) {
 					const float typedWas = a_s.v;
-					a_s.v = (std::clamp)(t, a_s.min, a_s.max);
+					a_s.v = Snap(a_s, t);
 					RecordSlider(a_s, typedWas, a_s.v);
 					spdlog::info("[smf] typed {} for {} -> {}", a_s.typed, a_s.k, a_s.v);
 					Send("slider-set", { { "k", a_s.k }, { "v", a_s.v }, { "final", true } });
@@ -1024,99 +1197,274 @@ namespace Lifecast::Panel::Smf
 			Send("settings-set", { { "key", "panelScale" }, { "value", static_cast<double>(to) } });
 		}
 
-		// ----------------------------------------------------------- the actor panel's key
-		// The page's section (actorkey.js), on the same messages (Panel/ActorKey.h).
-		struct ActorKeyState
+		// ---------------------------------------------------------------- the keys
+		// The page's sections (actorkey.js), on the same messages
+		// (Panel/ActorKey.h): the key that opens the actor panel, and the one
+		// that opens the character editor on an NPC (D391).
+		struct KeyState
 		{
-			std::string text = "F10";
-			int         modifiers = 0;
-			bool        listening = false;
-			std::string why;
-			std::string warn;
+			const char*       prefix;
+			const char*       title;
+			const char*       about;
+			std::string       text;
+			std::string       reset;
+			int               modifiers = 0;
+			bool              listening = false;
+			std::string       why;
+			std::string       warn;
+			bool              focus = false;  // the focus goes back to Change
+			Clock::time_point until{};        // the press that was captured is not also a click
 		};
-		ActorKeyState     g_actorKey;
-		bool              g_actorKeyFocus = false;  // the focus goes back to Change
-		Clock::time_point g_actorKeyUntil{};        // the press that was captured is not also a click
+		KeyState g_actorKey{ "actor-key", "Actor panel key", "Opens and closes the skin and body panel in the game world.", "F10",
+			"F10" };
+		KeyState g_npcKey{ "npc-key", "Character editor key",
+			"Opens the character editor on the NPC under the crosshair. With the console open, on the one selected in it.", "F11", "F11" };
 
 		// While Settings waits for a key, and for the moment after it: the key
 		// pressed is the answer, and no shortcut of the view acts on it.
 		bool CapturingKey()
 		{
-			return g_actorKey.listening || Clock::now() < g_actorKeyUntil;
+			const auto now = Clock::now();
+			return g_actorKey.listening || g_npcKey.listening || now < g_actorKey.until || now < g_npcKey.until;
 		}
 
-		void OnActorKey(const json& a_data)
+		// ----------------------------------------------- arrows between windows
+		//
+		// The view is three ImGui windows (the panel, the belt, the stage bar)
+		// and ImGui's keyboard navigation stays inside the focused one. An
+		// arrow pressed at the edge of one - the focused item did not move -
+		// hands the focus to the window on that side, and the next arrow
+		// walks in it (1.8.0 E23). The navigation itself is SMF's: nothing
+		// here switches it on or off.
+
+		enum class Section
 		{
-			const bool was = g_actorKey.listening;
-			g_actorKey.text = a_data.value("text", std::string("?"));
-			g_actorKey.modifiers = a_data.value("modifiers", 0);
-			g_actorKey.listening = a_data.value("listening", false);
-			g_actorKey.why = a_data.value("why", std::string());
-			g_actorKey.warn = a_data.value("warn", std::string());
-			if (was && !g_actorKey.listening) {
-				g_actorKeyFocus = true;
-				g_actorKeyUntil = Clock::now() + std::chrono::milliseconds(300);
+			kNone,
+			kPanel,
+			kBelt,
+			kStage,
+		};
+
+		const char* SectionName(Section a_s)
+		{
+			switch (a_s) {
+			case Section::kPanel:
+				return "panel";
+			case Section::kBelt:
+				return "belt";
+			case Section::kStage:
+				return "stagebar";
+			default:
+				return "none";
+			}
+		}
+
+		const char* SectionWindow(Section a_s)
+		{
+			switch (a_s) {
+			case Section::kPanel:
+				return "##lifecast-panel";
+			case Section::kBelt:
+				return "##lifecast-belt";
+			case Section::kStage:
+				return "##lifecast-stagebar";
+			default:
+				return nullptr;
+			}
+		}
+
+		const char* KeyName(IG::ImGuiKey a_k)
+		{
+			switch (a_k) {
+			case IG::ImGuiKey_LeftArrow:
+				return "left";
+			case IG::ImGuiKey_RightArrow:
+				return "right";
+			case IG::ImGuiKey_UpArrow:
+				return "up";
+			case IG::ImGuiKey_DownArrow:
+				return "down";
+			default:
+				return "?";
+			}
+		}
+
+		struct NavWait
+		{
+			Section       from = Section::kNone;
+			IG::ImGuiKey  key = IG::ImGuiKey_None;
+			IG::ImGuiID   id = 0;
+			int           frames = 0;
+		};
+
+		Section       g_navFocused = Section::kNone;  // the view's window with the focus, this frame
+		Section       g_beltFrom = Section::kNone;    // where the belt was entered from: its up goes back there
+		NavWait       g_navWait;
+		std::uint32_t g_navCrossings = 0;
+		bool          g_navFlagsLogged = false;
+
+		// Called right after a window's Begin.
+		void NoteFocus(Section a_s)
+		{
+			if (IG::IsWindowFocused(IG::ImGuiFocusedFlags_RootAndChildWindows)) {
+				g_navFocused = a_s;
+			}
+		}
+
+		// The window on a_key's side of a_from; kNone when there is none.
+		// The screen: the panel on the left over the belt, the stage bar
+		// right of it over the belt, the belt along the whole bottom.
+		Section Neighbour(Section a_from, IG::ImGuiKey a_key, bool a_panelOpen)
+		{
+			switch (a_from) {
+			case Section::kPanel:
+				return a_key == IG::ImGuiKey_DownArrow  ? Section::kBelt :
+				       a_key == IG::ImGuiKey_RightArrow ? Section::kStage :
+				                                          Section::kNone;
+			case Section::kStage:
+				return a_key == IG::ImGuiKey_DownArrow                ? Section::kBelt :
+				       a_key == IG::ImGuiKey_LeftArrow && a_panelOpen ? Section::kPanel :
+				                                                        Section::kNone;
+			case Section::kBelt:
+				if (a_key != IG::ImGuiKey_UpArrow) {
+					return Section::kNone;
+				}
+				if (g_beltFrom == Section::kStage || !a_panelOpen) {
+					return Section::kStage;
+				}
+				return Section::kPanel;
+			default:
+				return Section::kNone;
+			}
+		}
+
+		// Once a frame, after the three windows ended.
+		void NavBridge(const IG::ImGuiIO* a_io, bool a_panelOpen)
+		{
+			if (!g_navFlagsLogged) {
+				g_navFlagsLogged = true;
+				spdlog::info("[smf] nav: keyboard navigation {} (io ConfigFlags {:#x})",
+					(a_io->ConfigFlags & IG::ImGuiConfigFlags_NavEnableKeyboard) ? "on" : "off", a_io->ConfigFlags);
+			}
+			const bool used = g_arrowUsed;
+			g_arrowUsed = false;
+			// A field taking typing keeps its arrows (E17), and neither a
+			// popup, a held widget nor Settings waiting for a key moves away.
+			const bool quiet = a_io->WantTextInput || CapturingKey() || g_havePopup || IG::IsAnyItemActive();
+			if (g_navWait.from != Section::kNone) {
+				if (quiet || g_navFocused != g_navWait.from) {
+					g_navWait = {};
+				} else if (++g_navWait.frames >= 2) {
+					// ImGui moves the focus the frame after the press; still
+					// on the same item two frames later is the edge.
+					const auto wait = g_navWait;
+					g_navWait = {};
+					if (IG::GetFocusID() == wait.id) {
+						const auto to = Neighbour(wait.from, wait.key, a_panelOpen);
+						if (to != Section::kNone) {
+							IG::SetWindowFocus(SectionWindow(to));
+							if (to == Section::kBelt) {
+								g_beltFrom = wait.from;
+							}
+							++g_navCrossings;
+							spdlog::info("[smf] nav: {} -> {} by {} (edge at item {:08X})", SectionName(wait.from),
+								SectionName(to), KeyName(wait.key), wait.id);
+						}
+					}
+				}
+				return;
+			}
+			if (quiet || used || g_navFocused == Section::kNone) {
+				return;
+			}
+			for (const auto key : { IG::ImGuiKey_LeftArrow, IG::ImGuiKey_RightArrow, IG::ImGuiKey_UpArrow, IG::ImGuiKey_DownArrow }) {
+				if (IG::IsKeyPressed(key, false)) {
+					g_navWait = { g_navFocused, key, IG::GetFocusID(), 0 };
+					break;
+				}
+			}
+			if (IG::IsKeyPressed(IG::ImGuiKey_Enter, false) || IG::IsKeyPressed(IG::ImGuiKey_KeypadEnter, false)) {
+				spdlog::info("[smf] nav: enter in {} on item {:08X}", SectionName(g_navFocused), IG::GetFocusID());
+			}
+		}
+
+		void OnKey(KeyState& a_k, const json& a_data)
+		{
+			const bool was = a_k.listening;
+			a_k.text = a_data.value("text", std::string("?"));
+			a_k.reset = a_data.value("reset", a_k.reset);
+			a_k.modifiers = a_data.value("modifiers", 0);
+			a_k.listening = a_data.value("listening", false);
+			a_k.why = a_data.value("why", std::string());
+			a_k.warn = a_data.value("warn", std::string());
+			if (was && !a_k.listening) {
+				a_k.focus = true;
+				a_k.until = Clock::now() + std::chrono::milliseconds(300);
 			}
 			Common::LayoutSoon();
 		}
 
-		void DrawActorKey()
+		void DrawKey(KeyState& a_k)
 		{
-			Theme::Group("Actor panel key");
-			IG::TextDisabled("Opens and closes the skin and body panel in the game world.");
-			const bool listening = g_actorKey.listening;
+			const std::string p = a_k.prefix;
+			Theme::Group(a_k.title);
+			IG::TextDisabled("%s", a_k.about);
+			const bool listening = a_k.listening;
 			if (listening) {
 				if (const int dik = Keys::PressedNow()) {
-					Send("actor-key-heard", { { "dik", dik } });
+					Send(p + "-heard", { { "dik", dik } });
 				}
 			}
-			IG::TextUnformatted(listening ? "Press a key (Esc cancels)" : g_actorKey.text.c_str());
-			Rect("actor-key-text");
+			IG::TextUnformatted(listening ? "Press a key (Esc cancels)" : a_k.text.c_str());
+			Rect(p + "-text");
 			const bool quiet = CapturingKey() && !listening;
 			const bool byKey = listening && Keys::PressedNow() != 0;
-			if (IG::Button(listening ? "Cancel###actor-key-change" : "Change###actor-key-change") && !quiet && !byKey) {
-				Send("actor-key-listen", { { "on", !listening } });
+			const std::string change = std::string(listening ? "Cancel" : "Change") + "###" + p + "-change";
+			if (IG::Button(change.c_str()) && !quiet && !byKey) {
+				Send(p + "-listen", { { "on", !listening } });
 			}
-			Rect("actor-key-change");
-			if (g_actorKeyFocus) {
-				g_actorKeyFocus = false;
+			Rect(p + "-change");
+			if (a_k.focus) {
+				a_k.focus = false;
 				IG::SetKeyboardFocusHere(-1);
 			}
 			IG::SameLine();
-			if (IG::Button("Reset to F10###actor-key-reset") && !CapturingKey()) {
-				Send("actor-key-reset");
+			const std::string reset = "Reset to " + a_k.reset + "###" + p + "-reset";
+			if (IG::Button(reset.c_str()) && !CapturingKey()) {
+				Send(p + "-reset");
 			}
-			Rect("actor-key-reset");
+			Rect(p + "-reset");
 			IG::BeginDisabled(listening);
 			const struct
 			{
 				const char* label;
 				int         bit;
 				const char* rect;
-			} boxes[] = { { "Shift", ActorProtocol::kShift, "actor-key-shift" }, { "Ctrl", ActorProtocol::kCtrl, "actor-key-ctrl" },
-				{ "Alt", ActorProtocol::kAlt, "actor-key-alt" } };
+			} boxes[] = { { "Shift", ActorProtocol::kShift, "-shift" }, { "Ctrl", ActorProtocol::kCtrl, "-ctrl" },
+				{ "Alt", ActorProtocol::kAlt, "-alt" } };
 			for (const auto& b : boxes) {
 				if (b.bit != ActorProtocol::kShift) {
 					IG::SameLine();
 				}
-				bool on = (g_actorKey.modifiers & b.bit) != 0;
-				if (IG::Checkbox(b.label, &on) && !quiet) {
-					Send("actor-key-set", { { "modifiers", g_actorKey.modifiers ^ b.bit } });
+				bool              on = (a_k.modifiers & b.bit) != 0;
+				const std::string label = std::string(b.label) + "##" + p;
+				if (IG::Checkbox(label.c_str(), &on) && !quiet) {
+					Send(p + "-set", { { "modifiers", a_k.modifiers ^ b.bit } });
 				}
-				Rect(b.rect);
+				Rect(p + b.rect);
 			}
 			IG::EndDisabled();
-			if (!g_actorKey.why.empty()) {
+			if (!a_k.why.empty()) {
 				IG::PushTextWrapPos(0.0f);
-				IG::TextColored(Theme::Color::Bad(), "%s", g_actorKey.why.c_str());
+				IG::TextColored(Theme::Color::Bad(), "%s", a_k.why.c_str());
 				IG::PopTextWrapPos();
-				Rect("actor-key-why");
+				Rect(p + "-why");
 			}
-			if (!g_actorKey.warn.empty()) {
+			if (!a_k.warn.empty()) {
 				IG::PushTextWrapPos(0.0f);
-				IG::TextColored(Theme::Color::Warn(), "%s", g_actorKey.warn.c_str());
+				IG::TextColored(Theme::Color::Warn(), "%s", a_k.warn.c_str());
 				IG::PopTextWrapPos();
-				Rect("actor-key-warn");
+				Rect(p + "-warn");
 			}
 		}
 
@@ -1152,7 +1500,11 @@ namespace Lifecast::Panel::Smf
 			IG::SetItemTooltip("Bigger");
 			IG::EndDisabled();
 			IG::Separator();
-			DrawActorKey();
+			DrawKey(g_actorKey);
+			if constexpr (Edit::NpcProtocol::kInThisDll) {
+				IG::Separator();
+				DrawKey(g_npcKey);
+			}
 		}
 
 		// ----------------------------------------------------------- sections
@@ -1264,7 +1616,9 @@ namespace Lifecast::Panel::Smf
 		// seconds of none.
 		bool MorphNone()
 		{
-			return g_slidersReady && g_noneArmed && Clock::now() - g_noneSince >= std::chrono::seconds(6);
+			// Over an NPC the DLL leaves out the tab of a mod it can not write
+			// (D427): no tab there does not mean no mod.
+			return g_slidersReady && g_noneArmed && !Common::NpcMode() && Clock::now() - g_noneSince >= std::chrono::seconds(6);
 		}
 
 		constexpr const char* kEmptyTab =
@@ -1329,6 +1683,14 @@ namespace Lifecast::Panel::Smf
 			}
 			add("presets", "Presets", RegionKind::kPresets, 0);
 			add("delegate", "In RaceMenu", RegionKind::kDelegate, 0);
+			// D389: over an NPC, what only the player has is not drawn (the DLL
+			// refuses it as well).
+			if (g_npc.on) {
+				std::erase_if(out, [](const Region& r) {
+					return r.kind == RegionKind::kTints || r.kind == RegionKind::kRacePresets || r.kind == RegionKind::kRace ||
+					       r.kind == RegionKind::kSex || r.kind == RegionKind::kDelegate;
+				});
+			}
 			std::stable_sort(out.begin(), out.end(), [](const Region& a, const Region& b) {
 				return a.rank != b.rank ? a.rank < b.rank : a.mounted < b.mounted;
 			});
@@ -1734,29 +2096,45 @@ namespace Lifecast::Panel::Smf
 		void DrawCategories(const std::vector<Region>& a_all)
 		{
 			int counts[Groups::kBelt + 1] = {};
+			int sections[Groups::kBelt + 1] = {};
 			for (const auto& r : a_all) {
 				if (r.group >= 0 && r.group < Groups::kBelt) {
 					counts[r.group] += r.rows;
+					++sections[r.group];
 				}
 				counts[Groups::kBelt] += r.rows;
+				++sections[Groups::kBelt];
+			}
+			// D389: over an NPC a category left with no section (Race: race and
+			// sex are the player's) is not drawn, never an endless "Reading".
+			const bool npc = Common::NpcMode();
+			const auto hidden = [&](int a_i) { return npc && a_i < Groups::kBelt && sections[a_i] == 0; };
+			if (npc && g_cat >= 0 && g_cat < Groups::kBelt && hidden(g_cat)) {
+				spdlog::info("[smf] category {}: no section over an NPC - closed", CategoryName(g_cat));
+				g_cat = kCatNone;
 			}
 			std::string line;
 			for (int i = 0; i <= Groups::kBelt; ++i) {
-				line += fmt::format("{}{} {}", i ? ", " : "", i == Groups::kBelt ? "All" : Groups::Title(i), counts[i]);
+				line += fmt::format("{}{} {}{}", i ? ", " : "", i == Groups::kBelt ? "All" : Groups::Title(i), counts[i],
+					hidden(i) ? " (not drawn over an NPC)" : "");
 			}
-			line += Skin::BodyPresent() ? "; quick Presets, OBody, Sculpt" : "; quick Presets, Sculpt";
+			line += fmt::format("; quick Presets{}{}", Skin::BodyPresent() ? ", OBody" : "", npc ? "" : ", Sculpt");
 			if (line != g_beltFor) {
 				g_beltFor = line;
 				spdlog::info("[smf] belt: {}", line);
 			}
 
 			auto* dl = IG::GetWindowDrawList();
+			int   drawn = 0;
 			for (int i = 0; i <= Groups::kBelt; ++i) {
+				if (hidden(i)) {
+					continue;
+				}
 				const int  cat = i == Groups::kBelt ? kCatAll : i;
 				const auto name = Upper(i == Groups::kBelt ? "All" : Groups::Title(i));
 				const auto label = counts[i] > 0 ? fmt::format("{}  {}###{}", name, counts[i], kCatRects[i]) :
 				                                   fmt::format("{}###{}", name, kCatRects[i]);
-				if (i > 0) {
+				if (drawn++ > 0) {
 					IG::SameLine(0.0f, Theme::Px(2.0f));
 				}
 				const bool on = g_cat == cat;
@@ -1805,6 +2183,11 @@ namespace Lifecast::Panel::Smf
 					OpenRegion(a_all, Groups::kBody, "obody", "quick button");
 				}
 				Rect("quick-obody");
+			}
+			// RaceMenu's Sculpt acts on the player only: over an NPC it is not
+			// drawn, never refused in silence.
+			if (Common::NpcMode()) {
+				return;
 			}
 			IG::SameLine(0.0f, Theme::Px(4.0f));
 			const bool sculpt = IG::Button("Sculpt###quick-sculpt");
@@ -1880,6 +2263,9 @@ namespace Lifecast::Panel::Smf
 			if (!g_stage.ready || !g_stageVisible) {
 				return Drag::kNone;
 			}
+			if (g_stage.npc) {
+				return a_button == 0 ? Drag::kTurn : Drag::kLift;
+			}
 			if (Control::CompareOn() && a_shift && !a_ctrl) {
 				return a_button == 0 ? Drag::kCopy : Drag::kCopyMove;
 			}
@@ -1939,7 +2325,9 @@ namespace Lifecast::Panel::Smf
 			case Drag::kLift:
 				// the view moves with the cursor, so the camera the other way (E4, Fase 6.5)
 				g_accLift += a_dy * kLiftPerPx;
-				g_accPan += -a_dx * kPanPerPx;
+				if (!g_stage.npc) {
+					g_accPan += -a_dx * kPanPerPx;
+				}
 				break;
 			case Drag::kTilt:
 				// with the lock on the DLL holds the head's height by tilt, so a hand tilt would be taken back
@@ -2038,14 +2426,20 @@ namespace Lifecast::Panel::Smf
 					// a drag the window started, ended by the form changing under it
 					DragTick(true);
 				}
-				if (g_drag == Drag::kNone && (down & 3) != 0) {
+				// The window takes the input a few frames after the cursor gets to
+				// it: a press in between is the game's, on a window of the view
+				// (D448).
+				const bool onView = g_gmOver;
+				if (g_drag == Drag::kNone && (down & 3) != 0 && !onView) {
 					DragStart((down & 1) ? 0 : 1, KeyHeld(VK_SHIFT), KeyHeld(VK_CONTROL), true);
 				}
 				if (g_drag != Drag::kNone) {
 					DragMove(static_cast<float>(dx), static_cast<float>(dy));
 					DragTick((up & (1 << g_dragButton)) != 0);
 				}
-				Wheel(static_cast<float>(wheel));
+				if (!onView) {
+					Wheel(static_cast<float>(wheel));
+				}
 				return;
 			}
 			if (!a_holds) {
@@ -2054,8 +2448,12 @@ namespace Lifecast::Panel::Smf
 				}
 				return;
 			}
-			const bool over = IG::IsWindowHovered(IG::ImGuiHoveredFlags_AnyWindow);
-			if (g_drag == Drag::kNone && !over) {
+			// Without the last two, the answer is no while a control is held or a
+			// list is open, and the press on a slider was the stage's too (D448).
+			const bool over = IG::IsWindowHovered(IG::ImGuiHoveredFlags_AnyWindow | IG::ImGuiHoveredFlags_AllowWhenBlockedByActiveItem |
+			                                      IG::ImGuiHoveredFlags_AllowWhenBlockedByPopup);
+			g_press.Frame(over, IG::IsMouseClicked(0) || IG::IsMouseClicked(1), IG::IsMouseDown(0) || IG::IsMouseDown(1));
+			if (g_drag == Drag::kNone && g_press.Starts()) {
 				for (int b = 0; b < 2; ++b) {
 					if (IG::IsMouseClicked(b)) {
 						DragStart(b, a_io->KeyShift, a_io->KeyCtrl, false);
@@ -2067,7 +2465,7 @@ namespace Lifecast::Panel::Smf
 				DragMove(a_io->MouseDelta.x, a_io->MouseDelta.y);
 				DragTick(!IG::IsMouseDown(g_dragButton));
 			}
-			if (!over) {
+			if (g_press.Wheel()) {
 				Wheel(a_io->MouseWheel);
 			}
 		}
@@ -2109,9 +2507,53 @@ namespace Lifecast::Panel::Smf
 
 	namespace Common
 	{
+		bool NpcMode()
+		{
+			return g_npcOn;
+		}
+
+		bool ShapeLocked()
+		{
+			return g_npc.on && !g_npc.shape;
+		}
+
+		Greyed::Greyed(bool a_on) :
+			_on(a_on)
+		{
+			if (_on) {
+				IG::BeginDisabled(true);
+			}
+		}
+
+		Greyed::~Greyed()
+		{
+			if (_on) {
+				IG::EndDisabled();
+			}
+		}
+
 		void LayoutSoon()
 		{
 			g_layoutSoon = 3;
+		}
+
+		void RowBegin(std::string_view a_id)
+		{
+			const float avail = IG::GetContentRegionAvail().x;
+			if (const auto it = g_rowWidth.find(std::string(a_id)); it != g_rowWidth.end() && it->second < avail) {
+				IG::SetCursorPosX(IG::GetCursorPosX() + std::floor((avail - it->second) * 0.5f));
+			}
+			g_rowLeft = IG::GetCursorScreenPos().x;
+		}
+
+		void RowEnd(std::string_view a_id)
+		{
+			g_rowWidth[std::string(a_id)] = IG::GetItemRectMax().x - g_rowLeft;
+		}
+
+		void ArrowUsed()
+		{
+			g_arrowUsed = true;
 		}
 
 		void Rect(std::string_view a_name)
@@ -2181,6 +2623,30 @@ namespace Lifecast::Panel::Smf
 			g_helloed = true;
 			g_dll = data.value("dll", std::string("?"));
 			g_compatible = data.value("compatible", true);
+		} else if (type == "npc-state") {
+			const std::string was = g_npc.on ? g_npc.ref : std::string();
+			g_npc = NpcView{};
+			g_npc.on = data.value("on", false);
+			g_npc.name = data.value("name", std::string());
+			g_npc.ref = data.value("ref", std::string());
+			g_npc.generic = data.value("generic", false);
+			g_npc.sharedFace = data.value("sharedFace", false);
+			g_npc.shape = data.value("shape", true);
+			g_npc.shapeWhy = data.value("shapeWhy", std::string());
+			g_npcOn = g_npc.on;
+			// Another character: the next list makes new rows, so what a row
+			// started from is this one's value.
+			if ((g_npc.on ? g_npc.ref : std::string()) != was) {
+				g_signature = {};
+				for (auto& s : g_sliders) {
+					s.hasInitial = s.has;
+					s.initial = s.v;
+				}
+			}
+			spdlog::info("[smf] view: npc mode {} {} {}", g_npc.on, g_npc.name, g_npc.ref);
+			Common::LayoutSoon();
+		} else if (type == "npc-refused") {
+			g_npc.note = "Not available for this character (" + data.value("type", std::string("?")) + ").";
 		} else if (type == "settings") {
 			Presets::OnSettings(data);
 			const bool hybrid = data.value("smfInput", std::string("hybrid")) == "hybrid";
@@ -2252,9 +2718,10 @@ namespace Lifecast::Panel::Smf
 				return it != data.end() && it->is_boolean() ? it->get<bool>() : a_fallback;
 			};
 			auto&      s = g_stage;
-			const auto shape = std::make_tuple(s.ready, s.free, s.forced, s.lock, s.tilt);
+			const auto shape = std::make_tuple(s.ready, s.npc, s.free, s.forced, s.lock, s.tilt);
 			s.ready = flag("ready", false);
 			s.why = data.value("why", std::string());
+			s.npc = flag("npc", false);
 			s.free = flag("free", false);
 			s.forced = flag("forced", false);
 			s.lock = flag("lock", true);
@@ -2272,13 +2739,15 @@ namespace Lifecast::Panel::Smf
 			s.tiltMax = num(lim, "tiltMax");
 			s.tuning = data.contains("tuning") ? data["tuning"] : json();
 			s.tuningDefaults = data.contains("tuningDefaults") ? data["tuningDefaults"] : json();
-			if (shape != std::make_tuple(s.ready, s.free, s.forced, s.lock, s.tilt)) {
+			if (shape != std::make_tuple(s.ready, s.npc, s.free, s.forced, s.lock, s.tilt)) {
 				Common::LayoutSoon();
 			}
 		} else if (type == "stage-visible") {
 			g_stageVisible = data.value("on", true);
 		} else if (type == "actor-key") {
-			OnActorKey(data);
+			OnKey(g_actorKey, data);
+		} else if (type == "npc-key") {
+			OnKey(g_npcKey, data);
 		} else if (type == "key-lalt") {
 			LeftAlt("the game's input");
 		} else if (!ActorView::Receive(type, data) && !Control::Receive(type, data) && !Face::Receive(type, data) &&
@@ -2370,6 +2839,7 @@ namespace Lifecast::Panel::Smf
 		const auto  border = IG::ColorConvertFloat4ToU32(Theme::Color::PanelBorder());
 		g_layout.clear();
 		g_havePopup = false;
+		g_navFocused = Section::kNone;
 		const auto regions = Regions();
 
 		// The stage: a frame only (.stage), on the background list - under every window.
@@ -2385,6 +2855,7 @@ namespace Lifecast::Panel::Smf
 			IG::SetNextWindowPos(IG::ImVec2{ 0.0f, beltY - panelH }, IG::ImGuiCond_Always);
 			IG::SetNextWindowSize(IG::ImVec2{ col, panelH }, IG::ImGuiCond_Always);
 			IG::Begin("##lifecast-panel", nullptr, kFixed | IG::ImGuiWindowFlags_NoScrollbar | IG::ImGuiWindowFlags_NoScrollWithMouse);
+			NoteFocus(Section::kPanel);
 			Theme::Body();
 			Theme::LogWindow(Theme::Kind::kPanel);
 			f.boxes[f.count++] = WindowBox("panel");
@@ -2407,6 +2878,7 @@ namespace Lifecast::Panel::Smf
 			IG::SetNextWindowPos(IG::ImVec2{ 0.0f, beltY }, IG::ImGuiCond_Always);
 			IG::SetNextWindowSize(IG::ImVec2{ dw, beltH }, IG::ImGuiCond_Always);
 			IG::Begin("##lifecast-belt", nullptr, kFixed | IG::ImGuiWindowFlags_NoScrollbar | IG::ImGuiWindowFlags_NoScrollWithMouse);
+			NoteFocus(Section::kBelt);
 			Theme::Body(13.0f);  // .belt-cat
 			Theme::LogWindow(Theme::Kind::kBelt);
 			f.boxes[f.count++] = WindowBox("belt");
@@ -2442,7 +2914,11 @@ namespace Lifecast::Panel::Smf
 				1.0f);
 			// .belt-actions: the name and Finish (finish.js), between the categories and the footer
 			IG::SetCursorScreenPos(IG::ImVec2{ catsEnd + pad, rowY });
-			Presets::DrawFinish((std::max)(footX - pad - catsEnd - 2.0f * pad, 0.0f));
+			if (g_npc.on) {
+				DrawNpcBar();
+			} else {
+				Presets::DrawFinish((std::max)(footX - pad - catsEnd - 2.0f * pad, 0.0f));
+			}
 			IG::SetCursorScreenPos(IG::ImVec2{ footX, rowY });
 			const bool hybrid = g_hybrid;
 			IG::AlignTextToFramePadding();
@@ -2472,8 +2948,10 @@ namespace Lifecast::Panel::Smf
 			if (settingsHit) {
 				OpenSettings();
 			}
-			IG::SameLine();
-			IG::TextDisabled("F4  RaceMenu");
+			if (!g_npc.on) {
+				IG::SameLine();
+				IG::TextDisabled("F4  RaceMenu");
+			}
 			IG::End();
 		}
 
@@ -2483,6 +2961,7 @@ namespace Lifecast::Panel::Smf
 			IG::SetNextWindowPos(IG::ImVec2{ (stageL + stageR) * 0.5f, stageB - gap }, IG::ImGuiCond_Always,
 				IG::ImVec2{ 0.5f, 1.0f });
 			IG::Begin("##lifecast-stagebar", nullptr, kFixed | IG::ImGuiWindowFlags_AlwaysAutoResize | IG::ImGuiWindowFlags_NoScrollbar);
+			NoteFocus(Section::kStage);
 			Theme::Body(12.0f);  // .panel-button
 			Theme::LogWindow(Theme::Kind::kStageBar);
 			f.boxes[f.count++] = WindowBox("stagebar");
@@ -2496,6 +2975,7 @@ namespace Lifecast::Panel::Smf
 
 		f.wantText = io->WantTextInput;
 		f.drawn = true;
+		NavBridge(io, open);
 		// undokeys.js: Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z - the text fields keep theirs
 		// captured keys are not undo: the field form reads them and does nothing
 		History::Keys(io->WantTextInput || CapturingKey());
@@ -2564,6 +3044,11 @@ namespace Lifecast::Panel::Smf
 		g_gmDy += a_dy;
 	}
 
+	void GameCursorOver(bool a_over)
+	{
+		g_gmOver = a_over;
+	}
+
 	bool Hybrid()
 	{
 		// The actor panel opens in the world, where RaceMenu's cursor does
@@ -2597,5 +3082,7 @@ namespace Lifecast::Panel::Smf
 		Presets::LogState(a_what);
 		History::LogState(a_what);
 		spdlog::info("[smf] view layout: {}", g_lastLayout.empty() ? std::string("not drawn yet") : g_lastLayout);
+		spdlog::info("[smf] view nav ({}): {} crossing(s) between windows, focused {}", a_what, g_navCrossings,
+			SectionName(g_navFocused));
 	}
 }

@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Edit/Tints.h"
+#include "Edit/EditedActor.h"
 
 #include "Core/RaceMenuSync.h"
 #include "Core/TintRefresh.h"
@@ -73,7 +74,7 @@ namespace Lifecast::Edit::Tints
 		std::vector<RE::TintMask*> MasksOf(Type a_type)
 		{
 			std::vector<RE::TintMask*> out;
-			auto*                      player = RE::PlayerCharacter::GetSingleton();
+			auto*                      player = EditedActor::AsPlayer();
 			auto*                      list = PlayerTintList(player);
 			if (!list) {
 				return out;
@@ -95,7 +96,7 @@ namespace Lifecast::Edit::Tints
 		// texture path, not by position.
 		const Asset* AssetOf(const RE::TintMask* a_mask)
 		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			auto* npc = player ? player->GetActorBase() : nullptr;
 			auto* race = npc ? npc->GetRace() : nullptr;
 			if (!race || !a_mask) {
@@ -181,7 +182,7 @@ namespace Lifecast::Edit::Tints
 
 		void PushTints(const char* a_why)
 		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::AsPlayer();
 			if (!PlayerTintList(player)) {
 				spdlog::info("[tints] {}: no player tint list yet - sending not ready", a_why);
 				Panel::Bridge::Send("tints", { { "ready", false }, { "layers", nlohmann::json::array() } });
@@ -242,7 +243,7 @@ namespace Lifecast::Edit::Tints
 		// to the body's shaders. Without this the neck shows a seam.
 		void FollowSkin(const RE::TintMask* a_mask, bool a_final)
 		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* player = EditedActor::Get();
 			auto* npc = player ? player->GetActorBase() : nullptr;
 			if (!npc || !a_mask) {
 				return;
@@ -519,7 +520,7 @@ namespace Lifecast::Edit::Tints
 		constexpr int kHairType = 128;
 
 		std::vector<std::string> out;
-		auto*                    player = RE::PlayerCharacter::GetSingleton();
+		auto*                    player = EditedActor::AsPlayer();
 		auto*                    list = PlayerTintList(player);
 		if (!list) {
 			return out;
