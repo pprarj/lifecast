@@ -89,6 +89,16 @@
 //                                        pair through Panel/ActorKey.h
 //   npcEditorModifiers   0 to 7          as actorPanelModifiers; 0. Never
 //                                        the same pair as the actor panel's
+//
+// THE KEYS (1.8.1):
+//
+//   cursorSpeed   number, 0.25 to 3.00   the speed of the cursor on the page,
+//                 in steps of 0.05       times the game's own (D454, D455,
+//                                        Panel/Cursor.h); 1.00, the speed of
+//                                        RaceMenu's and the menus' cursor.
+//                                        Applied at once. Not in the Skyrim
+//                                        VR DLL (the pointer there is the
+//                                        laser)
 
 #pragma once
 
@@ -111,6 +121,10 @@ namespace Lifecast::Core::Settings
 
 	// The "panelScale" key, 0.8 to 2.5. 1 before Install() has read the file.
 	double PanelScale();
+
+	// The "cursorSpeed" key, 0.25 to 3.00 (Panel/Cursor.h). 1 before Install()
+	// has read the file, and always in the Skyrim VR DLL.
+	double CursorSpeed();
 
 	// The "actorPanelKey" key: the DirectInput scan code that opens the actor
 	// panel (Panel/ActorPanel.h). F10 before Install() has read the file.

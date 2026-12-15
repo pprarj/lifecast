@@ -5,8 +5,11 @@
 
 #include "Panel/ActorProtocol.h"
 #include "Panel/Bridge.h"
+#include "Panel/CursorSpeed.h"
 #ifdef LIFECAST_VR
 #	include "Panel/MagelightBackend.h"
+#else
+#	include "Panel/Cursor.h"
 #endif
 
 #include <fstream>
@@ -78,6 +81,12 @@ namespace Lifecast::Core::Settings
 			return a_value.is_string() && (a_value == "all" || a_value == "hybrid");
 		}
 
+		// D454, D455: the page's cursor speed, times the game's own.
+		bool IsCursorSpeed(const json& a_value)
+		{
+			return a_value.is_number() && Panel::CursorSpeed::Valid(a_value.get<double>());
+		}
+
 		// D389: the NPC editor's key, F11 by default.
 		constexpr std::int64_t kDefaultNpcKey = 0x57;
 
@@ -94,11 +103,12 @@ namespace Lifecast::Core::Settings
 			return a_value.is_number_integer() && Panel::ActorProtocol::ValidModifiers(a_value.get<std::int64_t>());
 		}
 
-		// The VR DLL has no editor over an NPC (D434), so it knows no key for one.
+		// The VR DLL has no editor over an NPC (D434), so it knows no key for one,
+		// and its pointer is the laser, so it has no cursor speed.
 #ifdef LIFECAST_VR
 		constexpr std::size_t kKeyCount = 7;
 #else
-		constexpr std::size_t kKeyCount = 9;
+		constexpr std::size_t kKeyCount = 10;
 #endif
 		const std::array<Key, kKeyCount> kKeys{ {
 			{ "presetsSort", "name", &IsSortOrder },
@@ -111,6 +121,7 @@ namespace Lifecast::Core::Settings
 #ifndef LIFECAST_VR
 			{ "npcEditorKey", kDefaultNpcKey, &IsActorPanelKey },
 			{ "npcEditorModifiers", 0, &IsActorPanelModifiers },
+			{ "cursorSpeed", Panel::CursorSpeed::kDefault, &IsCursorSpeed },
 #endif
 		} };
 
@@ -297,9 +308,18 @@ namespace Lifecast::Core::Settings
 				return;
 			}
 			spdlog::info("[settings] {}: {} -> {}", name, g_values[name].dump(), value.dump());
+			const json before = g_values[name];
 			g_values[name] = value;
 			Write();
 			Send();
+#ifndef LIFECAST_VR
+			if (name == "cursorSpeed") {
+				Panel::Cursor::SpeedChanged(before.is_number() ? before.get<double>() : Panel::CursorSpeed::kDefault,
+					value.get<double>());
+			}
+#else
+			(void)before;
+#endif
 #ifdef LIFECAST_VR
 			// D385: in VR the size is the overlay's width (Panel/MagelightBackend.h).
 			if (name == "panelScale") {
@@ -339,6 +359,12 @@ namespace Lifecast::Core::Settings
 	{
 		const auto it = g_values.find("panelScale");
 		return it != g_values.end() && IsPanelScale(*it) ? it->get<double>() : 1.0;
+	}
+
+	double CursorSpeed()
+	{
+		const auto it = g_values.find("cursorSpeed");
+		return it != g_values.end() && IsCursorSpeed(*it) ? it->get<double>() : Panel::CursorSpeed::kDefault;
 	}
 
 	int ActorPanelKey()

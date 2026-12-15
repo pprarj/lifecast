@@ -4,7 +4,7 @@
 
 Lifecast is a modern interface for RaceMenu's character editor. It draws its panel with Prisma UI, with Magelight UI, or with SKSE Menu Framework, and ships one download for each, plus one for Skyrim VR (Magelight UI).
 
-**Status: 1.8.0** (all four downloads: Prisma UI, Magelight UI, SKSE Menu Framework and Skyrim VR). Version 1.4.0, the last one built on Meridian UI, stays on
+**Status: 1.8.1** (Prisma UI and Magelight UI downloads; the SKSE Menu Framework and Skyrim VR downloads stay at 1.8.0). Version 1.4.0, the last one built on Meridian UI, stays on
 [Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/193940) as an old file. Bug reports
 go to the Bugs tab there, or to this repository's issues.
 

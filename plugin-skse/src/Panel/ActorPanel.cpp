@@ -2,6 +2,7 @@
 // Lifecast
 
 #include "Panel/ActorPanel.h"
+#include "Panel/Cursor.h"
 
 #include <array>
 #include <string>
@@ -507,6 +508,14 @@ namespace Lifecast::Panel::ActorPanel
 					return RE::BSEventNotifyControl::kContinue;
 				}
 				for (auto* e = *a_event; e; e = e->next) {
+#ifndef LIFECAST_VR
+					// The page's cursor speed (D454, D455): this sink is the first, so the delta is
+					// read and changed before the game moves its cursor (Panel/Cursor.h).
+					if (e->GetEventType() == RE::INPUT_EVENT_TYPE::kMouseMove) {
+						Cursor::OnMouseMove(static_cast<RE::MouseMoveEvent*>(e), &InputSinkIndex);
+						continue;
+					}
+#endif
 					if (e->GetDevice() != RE::INPUT_DEVICES::kKeyboard) {
 						continue;
 					}

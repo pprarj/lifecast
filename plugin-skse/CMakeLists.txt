@@ -10,7 +10,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
     Lifecast
-    VERSION 1.8.0
+    VERSION 1.8.1
     LANGUAGES CXX
 )
 
@@ -133,6 +133,7 @@ add_commonlibsse_plugin(
         src/Panel/ActorKey.cpp
         src/Panel/ActorPanel.cpp
         src/Panel/Bridge.cpp
+        src/Panel/Cursor.cpp
         src/Panel/MagelightBackend.cpp
         src/Panel/MeridianBackend.cpp
         src/Panel/Pad.cpp

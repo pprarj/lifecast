@@ -33,7 +33,7 @@ const LifecastGroups = (() => {
     // Race is the race picker (racesex.js), and still holds RaceMenu's
     // doors (delegate) that have no public way in yet (D125).
     { title: "Race", test: (key) => key === "race" || key === "delegate" },
-    { title: "Settings", footer: true, test: (key) => key === "actor-key" || key === "npc-key" || key === "debug" || key === "debug:tuning" || key === "debug:likeness" },
+    { title: "Settings", footer: true, test: (key) => key === "actor-key" || key === "npc-key" || key === "cursor-speed" || key === "debug" || key === "debug:tuning" || key === "debug:likeness" },
     { title: "Presets", quick: true, test: (key) => key === "presets" },
     // The Likeness section exists only while the DLL says the Likeness is ready (likeness.js).
     { title: "Likeness", quick: true, test: (key) => key === "likeness" },
@@ -74,6 +74,7 @@ const LifecastGroups = (() => {
     "likeness",
     "actor-key",
     "npc-key",
+    "cursor-speed",
     "debug:likeness",
     "debug:tuning",
     "debug",

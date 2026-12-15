@@ -9,7 +9,7 @@
   // that says 0.9.0 could not tell which page had run.
   // D417: the build under test names itself - the release version and the
   // stage, the same string the DLL logs on load ("Lifecast v... loaded").
-  const PAGE_VERSION = "1.8.0";
+  const PAGE_VERSION = "1.8.1";
 
   // How long the page waits for the DLL's answer to "hello" before saying
   // so. Only the status line depends on it; nothing waits on it.
